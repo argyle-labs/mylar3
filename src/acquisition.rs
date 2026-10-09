@@ -191,14 +191,10 @@ fn has_path(u: &Url) -> bool {
 }
 
 /// `http(s)://host[:port]` split for NZBGet, which stores the port apart.
-fn split_port(ini: &ConfigIni, url: &str) -> Result<(String, String)> {
+fn split_port(url: &str) -> Result<(String, String)> {
     let u = http_url(url)?;
     if has_path(&u) {
         bail!("url must not carry a path; mylar3's nzbget_sub is not set by this tool");
-    }
-    // NZBGet's URL is host:port + nzbget_sub, so a saved one still applies.
-    if let Some(sub) = ini.get("nzbget_sub") {
-        bail!("mylar3 has nzbget_sub={sub} saved, which it would append to this url; clear it in Mylar first");
     }
     let host = u.host_str().ok_or_else(|| anyhow!("url has no host"))?;
     let port = u
@@ -238,13 +234,17 @@ fn rtorrent_url(ini: &ConfigIni, url: &str) -> Result<(String, Option<String>)> 
         None => format!("{}://{host}", u.scheme()),
     };
     let rpc = u.path().trim_start_matches('/');
-    if !rpc.is_empty() {
-        return Ok((base, Some(rpc.to_string())));
+    Ok((base, stale_or(ini, "rtorrent_rpc_url", rpc)))
+}
+
+/// `value` for `key`, or `""` to clear a saved value Mylar would otherwise
+/// keep appending to a url given without a path.
+fn stale_or(ini: &ConfigIni, key: &str, value: &str) -> Option<String> {
+    if !value.is_empty() {
+        Some(value.to_string())
+    } else {
+        ini.get(key).map(|_| String::new())
     }
-    if let Some(saved) = ini.get("rtorrent_rpc_url") {
-        bail!("mylar3 has rtorrent_rpc_url={saved} saved, which it would append to this url; give the url with its RPC path");
-    }
-    Ok((base, None))
 }
 
 /// Deluge's `host:port`: Mylar splits the setting on `:`, so no scheme and no
@@ -325,9 +325,14 @@ fn targets(ini: &ConfigIni, client: &ResolvedDownloadClient) -> Result<(Targets,
             }
         }
         Nzbget => {
-            let (host, port) = split_port(ini, need_url()?)?;
+            let (host, port) = split_port(need_url()?)?;
             put("nzbget_host", Some(&host), "url");
             put("nzbget_port", Some(&port), "url");
+            put(
+                "nzbget_sub",
+                stale_or(ini, "nzbget_sub", "").as_deref(),
+                "url",
+            );
             put("nzbget_username", present(&client.username), "username");
             put("nzbget_password", present(&client.password), "password");
             put("nzbget_category", category.as_deref(), "category");
@@ -730,11 +735,10 @@ mod tests {
         assert!(err.contains("http"), "{err}");
 
         let saved = ini_with(&[("rtorrent_rpc_url", "RPC2")]);
-        let err = targets(&saved, &c("http://10.0.0.17:5000"))
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("rtorrent_rpc_url=RPC2"), "{err}");
-        assert!(targets(&saved, &c("http://10.0.0.17:5000/RPC2")).is_ok());
+        let (t, _) = targets(&saved, &c("http://10.0.0.17:5000")).unwrap();
+        assert!(t.contains(&("rtorrent_rpc_url", String::new())), "{t:?}");
+        let diff = plan(&saved, &c("http://10.0.0.17:5000/RPC2")).unwrap();
+        assert!(!keys(&diff).iter().any(|(k, _)| *k == "rtorrent_rpc_url"));
         assert!(try_targets(&c("10.0.0.17:5000"))
             .unwrap_err()
             .to_string()
@@ -806,15 +810,46 @@ mod tests {
         assert!(err.contains("Very High"), "{err}");
     }
 
-    #[test]
-    fn nzbget_refuses_a_saved_sub_path_it_would_keep() {
+    #[tokio::test]
+    async fn nzbget_clears_a_saved_sub_path_it_would_keep() {
         let c = ResolvedDownloadClient {
             url: Some("http://nzb:6789".into()),
             ..client(ClientProvider::Nzbget)
         };
-        let saved = ini_with(&[("nzbget_sub", "/nzbget")]);
-        let err = targets(&saved, &c).unwrap_err().to_string();
-        assert!(err.contains("nzbget_sub"), "{err}");
+        assert!(!targets_of(&c).iter().any(|(k, _)| *k == "nzbget_sub"));
+
+        let before = table(&[("nzbget_sub", "/nzbget")]);
+        let diff = plan(&ini(&before), &c).unwrap();
+        let sub = diff.changes.iter().find(|c| c.key == "nzbget_sub").unwrap();
+        assert_eq!(sub.target, "");
+        assert_eq!(sub.current.as_deref(), Some("/nzbget"));
+
+        // process_kwargs stores an empty value for a None-default key as None.
+        let mut after = before.clone();
+        for (k, v) in [
+            ("nzbget_sub", "None"),
+            ("nzbget_host", "http://nzb"),
+            ("nzbget_port", "6789"),
+            ("nzbget_category", "comics"),
+            ("nzb_downloader", "1"),
+        ] {
+            set(&mut after, k, v);
+        }
+        let srv = server(&[before.clone(), after], ok()).await;
+        let r = apply(&mylar(&srv), &diff, true).await.unwrap();
+        assert!(r.verified);
+        let form = posted_form(&srv).await;
+        assert!(form.contains(&("nzbget_sub".to_string(), String::new())));
+
+        let srv = server(std::slice::from_ref(&before), ok()).await;
+        let err = apply(&mylar(&srv), &diff, true)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("nzbget_sub: wanted it cleared, Mylar stored /nzbget"),
+            "{err}"
+        );
     }
 
     #[test]

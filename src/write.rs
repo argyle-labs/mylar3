@@ -10,7 +10,7 @@ use plugin_toolkit::prelude::*;
 use plugin_toolkit::scrub;
 
 use crate::api::{ConfigIni, Mylar};
-use crate::definitions::{BOOL_KEYS, CONFIG_KEYS, INT_KEYS};
+use crate::definitions::{BOOL_KEYS, CONFIG_KEYS, INT_KEYS, NONE_DEFAULT_KEYS};
 
 /// `checked_configs` in Mylar's `configUpdate` (`mylar/webserve.py`): the form's
 /// checkboxes, which it sets False whenever they are not posted.
@@ -487,9 +487,13 @@ fn check_target(c: &SettingChange) -> Result<()> {
         bail!("{key} is not a mylar3 v0.8.3 setting");
     }
     let t = c.target.as_str();
-    // process_kwargs swaps an empty or `None` value for the default.
-    if t.is_empty() || t == "None" {
-        bail!("{key}: clearing a setting is not supported");
+    // process_kwargs swaps an empty or `None` value for the default, which
+    // clears only a key whose default is None.
+    if t == "None" {
+        bail!("{key}: give an empty value to clear a setting");
+    }
+    if t.is_empty() && NONE_DEFAULT_KEYS.binary_search(&key).is_err() {
+        bail!("{key}: clearing is supported only for settings that default to None");
     }
     if BOOL_KEYS.binary_search(&key).is_ok() && bool_word(t).is_none() {
         bail!("{key} is a boolean; give true/false, 1/0 or on/off");
@@ -558,8 +562,12 @@ pub fn stored_form(key: &str, target: &str) -> String {
     v
 }
 
-/// Whether `ini` already holds a value for `key` equivalent to `target`.
+/// Whether `ini` already holds a value for `key` equivalent to `target`; an
+/// empty target means cleared.
 pub fn is_stored(ini: &ConfigIni, key: &str, target: &str) -> bool {
+    if target.is_empty() {
+        return ini.get(key).is_none();
+    }
     ini.0
         .get(key)
         .is_some_and(|v| canonical(key, v) == canonical(key, target))
@@ -649,7 +657,10 @@ fn unlanded(after: &ConfigIni, changes: &[SettingChange]) -> Vec<String> {
             if is_stored(after, &c.key, &c.target) {
                 return None;
             }
-            let want = stored_form(&c.key, &c.target);
+            let want = match c.target.as_str() {
+                "" => "it cleared".to_string(),
+                t => stored_form(&c.key, t),
+            };
             let got = after.0.get(&c.key);
             Some(if is_secret(&c.key) {
                 format!("{} (value withheld)", c.key)
@@ -1074,8 +1085,10 @@ mod tests {
         };
         assert!(refuse("extra_newznabs", "x").contains("indexer rows"));
         assert!(refuse("nzbsu_apikey", "x").contains("not a mylar3 v0.8.3 setting"));
-        assert!(refuse("sab_host", "").contains("clearing"));
-        assert!(refuse("sab_host", "None").contains("clearing"));
+        assert!(refuse("sab_priority", "").contains("default to None"));
+        assert!(refuse("usenet_retention", "").contains("default to None"));
+        assert!(refuse("nzbget_sub", "None").contains("empty value"));
+        assert!(form(&i, &[change("nzbget_sub", "")], &p).is_ok());
         assert!(refuse("sab_to_mylar", "yes").contains("boolean"));
         assert!(refuse("torrent_downloader", "qbit").contains("whole number"));
         assert!(form(&i, &[change("sab_to_mylar", "on")], &p).is_ok());
@@ -1197,6 +1210,9 @@ mod tests {
             change("sab_priority", "High"),
         ];
         assert!(unlanded(&after, &equivalent).is_empty());
+        let cleared = ini(&table(&[("nzbget_sub", "None"), ("rtorrent_rpc_url", "")]));
+        let clear = [change("nzbget_sub", ""), change("rtorrent_rpc_url", "")];
+        assert!(unlanded(&cleared, &clear).is_empty());
         let bad = [change("sab_apikey", "OTHER"), change("sab_directory", "/x")];
         let missed = unlanded(&after, &bad);
         assert_eq!(
