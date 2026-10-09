@@ -211,6 +211,9 @@ fn split_port(ini: &ConfigIni, url: &str) -> Result<(String, String)> {
 /// `/transmission/rpc` only to a bare `host:port`.
 fn transmission_url(url: &str) -> Result<String> {
     let u = http_url(url)?;
+    if u.query().is_some() || u.fragment().is_some() {
+        bail!("Transmission url must not carry a query or fragment");
+    }
     Ok(if has_path(&u) {
         url.to_string()
     } else {
@@ -219,15 +222,13 @@ fn transmission_url(url: &str) -> Result<String> {
 }
 
 /// `(rtorrent_host, rtorrent_rpc_url)`: Mylar cleans the host to
-/// `scheme://host:port/` and appends the rpc url to it for http(s) only.
+/// `scheme://host:port/` and appends the rpc url. It prefixes `http://` to any
+/// host not starting `https:`/`http://`, so other schemes cannot be stored.
 fn rtorrent_url(ini: &ConfigIni, url: &str) -> Result<(String, Option<String>)> {
     if !url.contains("://") {
-        bail!("rTorrent url needs a scheme, e.g. http://, https:// or scgi://");
+        bail!("rTorrent url needs an http:// or https:// scheme");
     }
-    let u = Url::parse(url).map_err(|_| anyhow!("url is not a valid URL"))?;
-    if !matches!(u.scheme(), "http" | "https") {
-        return Ok((url.to_string(), None));
-    }
+    let u = http_url(url)?;
     if u.query().is_some() || u.fragment().is_some() {
         bail!("rTorrent url must not carry a query or fragment");
     }
@@ -246,7 +247,8 @@ fn rtorrent_url(ini: &ConfigIni, url: &str) -> Result<(String, Option<String>)> 
     Ok((base, None))
 }
 
-/// Deluge's `host:port`: Mylar splits the setting on `:`, so no scheme.
+/// Deluge's `host:port`: Mylar splits the setting on `:`, so no scheme and no
+/// IPv6 literal.
 fn host_port(url: &str) -> Result<String> {
     let with_scheme = if url.contains("://") {
         url.to_string()
@@ -255,7 +257,20 @@ fn host_port(url: &str) -> Result<String> {
     };
     let u = Url::parse(&with_scheme).map_err(|_| anyhow!("url is not host:port or a URL"))?;
     let host = u.host_str().ok_or_else(|| anyhow!("url has no host"))?;
-    let port = u.port().ok_or_else(|| anyhow!("url has no port"))?;
+    if host.starts_with('[') {
+        bail!("Deluge's host cannot be an IPv6 literal; Mylar splits deluge_host on ':'");
+    }
+    // `Url` drops a scheme's default port, so look for it in the text.
+    let authority = with_scheme
+        .split_once("://")
+        .map_or("", |(_, rest)| rest)
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    let port = u
+        .port_or_known_default()
+        .filter(|_| authority.contains(':'))
+        .ok_or_else(|| anyhow!("url has no port"))?;
     Ok(format!("{host}:{port}"))
 }
 
@@ -599,6 +614,15 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("port"));
+        assert_eq!(
+            targets_of(&deluge("http://10.0.0.20:80"))[0].1,
+            "10.0.0.20:80"
+        );
+        assert_eq!(targets_of(&deluge("10.0.0.20:80"))[0].1, "10.0.0.20:80");
+        for url in ["http://[fd00::20]:58846", "[fd00::20]:58846"] {
+            let err = try_targets(&deluge(url)).unwrap_err().to_string();
+            assert!(err.contains("IPv6"), "{url}: {err}");
+        }
         for c in [
             ResolvedDownloadClient {
                 username: None,
@@ -675,6 +699,14 @@ mod tests {
             host("https://t.example/custom/rpc"),
             "https://t.example/custom/rpc"
         );
+        for url in ["http://t:9091?x=1", "http://t:9091/rpc#f"] {
+            let c = ResolvedDownloadClient {
+                url: Some(url.into()),
+                ..client(ClientProvider::Transmission)
+            };
+            let err = try_targets(&c).unwrap_err().to_string();
+            assert!(err.contains("query or fragment"), "{url}: {err}");
+        }
     }
 
     #[test]
@@ -692,8 +724,10 @@ mod tests {
         let t = targets_of(&c("http://10.0.0.17:5000"));
         assert_eq!(t[0], ("rtorrent_host", "http://10.0.0.17:5000".to_string()));
         assert!(!t.iter().any(|(k, _)| *k == "rtorrent_rpc_url"));
-        let t = targets_of(&c("scgi://10.0.0.17:5000"));
-        assert_eq!(t[0], ("rtorrent_host", "scgi://10.0.0.17:5000".to_string()));
+        let err = try_targets(&c("scgi://10.0.0.17:5000"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("http"), "{err}");
 
         let saved = ini_with(&[("rtorrent_rpc_url", "RPC2")]);
         let err = targets(&saved, &c("http://10.0.0.17:5000"))
