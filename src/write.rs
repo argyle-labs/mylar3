@@ -1451,6 +1451,22 @@ mod tests {
             ]
         );
         assert!(orders(&[("provider_order", "x, NZBGeek")], &[], &|_| {}).is_empty());
+        // Torznab rows count only with torrent search on as well.
+        let no_search = [
+            ("enable_torznab", "True"),
+            ("enable_torrent_search", "False"),
+            ("provider_order", "0, NZBGeek, 1, Jackett"),
+        ];
+        assert_eq!(
+            orders(&no_search, &[], &|_| {}),
+            vec!["0, NZBGeek".to_string()]
+        );
+        // Saved names match case-insensitively; the row's spelling is written.
+        let lower = [("provider_order", "0, nzbgeek, 1, Experimental")];
+        assert_eq!(
+            orders(&lower, &[change("experimental", "1")], &|_| {}),
+            vec!["0, NZBGeek, 1, Experimental".to_string()]
+        );
     }
 
     #[tokio::test]
