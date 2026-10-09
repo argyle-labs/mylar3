@@ -260,16 +260,21 @@ fn host_port(url: &str) -> Result<String> {
     if host.starts_with('[') {
         bail!("Deluge's host cannot be an IPv6 literal; Mylar splits deluge_host on ':'");
     }
-    // `Url` drops a scheme's default port, so look for it in the text.
+    if !matches!(u.path(), "" | "/") || u.query().is_some() || u.fragment().is_some() {
+        bail!("Deluge url must be host:port, without a path, query or fragment");
+    }
+    // `Url` drops a scheme's default port, so read it from the text.
     let authority = with_scheme
         .split_once("://")
         .map_or("", |(_, rest)| rest)
         .split(['/', '?', '#'])
         .next()
         .unwrap_or_default();
-    let port = u
-        .port_or_known_default()
-        .filter(|_| authority.contains(':'))
+    let port = authority
+        .rsplit_once(':')
+        .map(|(_, port)| port)
+        .filter(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|p| p.parse::<u16>().ok())
         .ok_or_else(|| anyhow!("url has no port"))?;
     Ok(format!("{host}:{port}"))
 }
@@ -615,10 +620,23 @@ mod tests {
                 "{url}"
             );
         }
-        assert!(try_targets(&deluge("10.0.0.20"))
-            .unwrap_err()
-            .to_string()
-            .contains("port"));
+        for url in [
+            "10.0.0.20",
+            "10.0.0.20:",
+            "http://10.0.0.20:",
+            "http://10.0.0.20",
+        ] {
+            let err = try_targets(&deluge(url)).unwrap_err().to_string();
+            assert!(err.contains("port"), "{url}: {err}");
+        }
+        for url in [
+            "http://10.0.0.20:58846/x",
+            "10.0.0.20:58846?a=1",
+            "10.0.0.20:58846#f",
+        ] {
+            let err = try_targets(&deluge(url)).unwrap_err().to_string();
+            assert!(err.contains("without a path"), "{url}: {err}");
+        }
         assert_eq!(
             targets_of(&deluge("http://10.0.0.20:80"))[0].1,
             "10.0.0.20:80"
