@@ -793,13 +793,21 @@ fn provider_orders(
     }
 }
 
+/// The provider names in a `provider_order` value, sorted.
+fn order_names(order: &str) -> Vec<&str> {
+    let mut names: Vec<&str> = order.split(", ").skip(1).step_by(2).collect();
+    names.sort_unstable();
+    names
+}
+
 /// Post `write`, planned from `before`, and confirm it. Refuses if the settings
 /// moved since `before` was read. Fails if the form is rejected, a planned
 /// value did not land, or anything else moved; the error lists what, with
 /// secret values withheld. Confirmation reads `/getConfig`, which lists the
 /// configparser values Mylar writes to `config.ini` rather than its in-memory
-/// settings, so it does not prove the file write reached disk.
-pub async fn apply(m: &Mylar, before: &ConfigIni, write: &Write) -> Result<()> {
+/// settings, so it does not prove the file write reached disk. Returns notes
+/// on what verification accepted without being sure of it.
+pub async fn apply(m: &Mylar, before: &ConfigIni, write: &Write) -> Result<Vec<String>> {
     let fields = form(before, &write.changes, &write.providers)?;
     let fresh = m
         .config()
@@ -839,20 +847,29 @@ pub async fn apply(m: &Mylar, before: &ConfigIni, write: &Write) -> Result<()> {
         .map(|c| c.key.as_str())
         .chain(ProviderKind::ALL.iter().map(|k| k.ini_key()))
         .collect();
+    let mut notes = Vec::new();
     let orders = provider_orders(before, &write.changes, &write.providers);
     if !orders.is_empty() {
         planned.push("provider_order");
         let got = after.get("provider_order").unwrap_or_default();
         if !orders.iter().any(|o| o == got) {
-            missed.push(format!(
-                "provider_order: wanted {}, Mylar stored {got}",
-                orders.join(" or ")
-            ));
+            let wanted = orders.join(" or ");
+            // The same providers ranked differently means the prediction, not
+            // the write, is off; the order is Mylar's to keep.
+            if orders.iter().any(|o| order_names(o) == order_names(got)) {
+                notes.push(format!(
+                    "provider_order stored as {got}; predicted {wanted} (same providers, different order)"
+                ));
+            } else {
+                missed.push(format!(
+                    "provider_order: wanted {wanted}, Mylar stored {got}"
+                ));
+            }
         }
     }
     let side_effects = diff(before, &after, &planned);
     if missed.is_empty() && rows.is_empty() && side_effects.is_empty() {
-        return Ok(());
+        return Ok(notes);
     }
     let prior: Vec<String> = changed(before, &after, &planned)
         .into_iter()
@@ -1494,6 +1511,49 @@ mod tests {
             err.contains(
                 "provider_order: wanted 0, NZBGeek, Mylar stored 0, Experimental, 1, NZBGeek"
             ),
+            "{err}"
+        );
+    }
+
+    /// Settings with both newznabs enabled, ranked NZBGeek then DOGnzb.
+    fn two_enabled(order: &str) -> Vec<(String, String)> {
+        table(&[
+            (
+                "extra_newznabs",
+                "NZBGeek, https://api.nzbgeek.info, 0, KEY1, , 1, 1, DOGnzb, https://api.dognzb.cr, 1, KEY2, 7030#7020, 1, 4",
+            ),
+            ("provider_order", order),
+        ])
+    }
+
+    #[tokio::test]
+    async fn a_reordered_provider_order_is_a_note_not_a_failure() {
+        let before = two_enabled("0, NZBGeek, 1, DOGnzb");
+        let b = ini(&before);
+        let w = Write {
+            changes: vec![change("usenet_retention", "6000")],
+            providers: Providers::parse(&b).unwrap(),
+        };
+        let mut after = two_enabled("0, DOGnzb, 1, NZBGeek");
+        set(&mut after, "usenet_retention", "6000");
+        let srv = server(&[before.clone(), after], ok()).await;
+        let notes = apply(&mylar(&srv), &b, &w).await.unwrap();
+        assert_eq!(
+            notes,
+            vec!["provider_order stored as 0, DOGnzb, 1, NZBGeek; predicted 0, NZBGeek, 1, DOGnzb (same providers, different order)".to_string()]
+        );
+
+        let mut after = two_enabled("0, NZBGeek, 1, DOGnzb");
+        set(&mut after, "usenet_retention", "6000");
+        let srv = server(&[before.clone(), after], ok()).await;
+        assert!(apply(&mylar(&srv), &b, &w).await.unwrap().is_empty());
+
+        let mut after = two_enabled("0, NZBGeek");
+        set(&mut after, "usenet_retention", "6000");
+        let srv = server(&[before.clone(), after], ok()).await;
+        let err = apply(&mylar(&srv), &b, &w).await.unwrap_err().to_string();
+        assert!(
+            err.contains("provider_order: wanted 0, NZBGeek, 1, DOGnzb, Mylar stored 0, NZBGeek"),
             "{err}"
         );
     }

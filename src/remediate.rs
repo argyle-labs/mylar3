@@ -27,6 +27,9 @@ pub struct ConfigureReport {
     /// not its in-memory settings, so this does not prove the file write
     /// reached disk.
     pub verified: bool,
+    /// What verification accepted without being sure of, e.g. Mylar ranking
+    /// providers differently than predicted.
+    pub notes: Vec<String>,
     pub dry_run: bool,
 }
 
@@ -100,6 +103,7 @@ pub async fn configure(
         manual,
         applied: false,
         verified: false,
+        notes: Vec::new(),
         dry_run: !execute,
     };
     if !execute || changes.is_empty() {
@@ -109,7 +113,7 @@ pub async fn configure(
         changes,
         providers: Providers::parse(&before)?,
     };
-    write::apply(m, &before, &w).await?;
+    report.notes = write::apply(m, &before, &w).await?;
     report.applied = true;
     report.verified = true;
     Ok(report)
@@ -264,6 +268,27 @@ mod tests {
         assert_eq!(get("torznab_enabled6"), Some("1"));
         assert_eq!(get("sab_host"), None);
         assert_eq!(get("comicvine_api"), None);
+    }
+
+    #[tokio::test]
+    async fn execute_reports_write_notes() {
+        let order = |o: &str| {
+            table(&[
+                (
+                    "extra_newznabs",
+                    "NZBGeek, https://api.nzbgeek.info, 0, KEY1, , 1, 1, DOGnzb, https://api.dognzb.cr, 1, KEY2, 7030#7020, 1, 4",
+                ),
+                ("provider_order", o),
+            ])
+        };
+        let before = order("0, NZBGeek, 1, DOGnzb");
+        let mut after = order("0, DOGnzb, 1, NZBGeek");
+        set(&mut after, "usenet_retention", "6000");
+        let server = server(&[before.clone(), before, after], ok()).await;
+        let r = configure("m", &mylar(&server), None, true).await.unwrap();
+        assert!(r.verified, "{r:?}");
+        assert_eq!(r.notes.len(), 1, "{:?}", r.notes);
+        assert!(r.notes[0].contains("same providers"), "{:?}", r.notes);
     }
 
     #[tokio::test]
