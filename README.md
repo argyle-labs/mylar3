@@ -87,6 +87,8 @@ orca mylar3.configure --name comics --usenet-retention 6000 --execute
 orca mylar3.backlog.process --name comics --folder /downloads/completed/comics --execute
 orca mylar3.series.search --name comics --query "Saga"     # candidates with ComicVine volume ids
 orca mylar3.issues.want --name comics --comic-id 4050 --issues 1,22,605.1 --execute
+orca mylar3.series.rescan --name comics --comic-ids 4050,4051 --execute
+orca mylar3.series.rename --name comics --comic-ids 4050 --execute
 ```
 
 Mylar has no per-setting write: `mylar3.configure --execute` submits the web
@@ -98,13 +100,27 @@ moved, if anything besides the planned changes moved on write. Without `--usenet
 raises retention below 6000. `backlog.process` only accepts a folder inside
 `sab_directory` or `check_folder` and clear of the library.
 
-`issues.want` matches issue numbers ignoring zero padding (`1`, `001`, `1.0`)
-and leaves issues already Wanted, Snatched or Downloaded alone. It adds a
-missing series with `addComic` (unless `--add-if-missing false`) and waits up to
-three minutes for Mylar's background import. It marks issues Wanted through the
-web UI's `/markissues` route, confirms each one on a re-read, and then runs one
-`forceSearch`. `/markissues` sits behind the web login like `/getConfig`, so
-the same `web_username`/`web_password` apply and forms login is not supported.
+`issues.want` matches issue numbers ignoring zero padding and a leading `#`
+(`1`, `#001`, `1.0`; `.5` is `0.5`) and leaves issues already Wanted, Snatched
+or Downloaded alone unless `--requeue-downloaded` is set; Downloaded only means
+Mylar's folder scan matched a file. Archived issues are queued. It adds a
+missing series with `addComic` (unless `--add-if-missing false`), warning when
+`autowant_all` is on since the add then marks every issue Wanted, and waits up
+to three minutes for Mylar's background import to settle (two matching reads).
+A dry run against a series still `Loading` lists the numbers as `pending`. It
+marks issues Wanted through the web UI's `/markissues` route, which starts
+Mylar's search for them, and confirms each one on a re-read; a `/markissues`
+error is reported as `mark_error` either way.
+
+`series.rescan` runs Mylar's file recheck (web `/forceRescan?ComicID=`) on each
+series and reports the status counts before and after. `series.rename` runs
+Mylar's renamer (web `/manualRename?comicid=`), which renames each issue file
+Mylar has on record in the series folder to `file_format`, then rescans. It
+refuses when `file_format` is blank. Every comic id must be numeric.
+
+`/markissues`, `/forceRescan` and `/manualRename` sit behind the web login like
+`/getConfig`, so the same `web_username`/`web_password` apply and forms login
+is not supported.
 
 `status`, `configure` and `backlog.process` all read Mylar's settings from the
 web UI's `/getConfig`, so when the web UI uses basic auth the endpoint needs

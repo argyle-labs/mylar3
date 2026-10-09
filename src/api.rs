@@ -96,7 +96,7 @@ pub struct Candidate {
 
 /// `getComic`: the series row (empty when Mylar does not track the id) and its
 /// issues, under the column aliases of `_selectForComics`/`_selectForIssues`.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Deserialize)]
 #[serde(crate = "plugin_toolkit::serde")]
 pub struct ComicDetail {
     #[serde(default)]
@@ -105,7 +105,7 @@ pub struct ComicDetail {
     pub issues: Vec<IssueRow>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(crate = "plugin_toolkit::serde")]
 pub struct ComicRow {
     #[serde(default)]
@@ -115,7 +115,7 @@ pub struct ComicRow {
     pub status: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(crate = "plugin_toolkit::serde")]
 pub struct IssueRow {
     /// `IssueID`.
@@ -265,21 +265,9 @@ impl Mylar {
     /// one `issueids[]` per id). Mylar skips ids it already holds as Wanted and
     /// starts a background search for the rest. Answers `{"status": "success"}`.
     pub async fn mark_wanted(&self, issue_ids: &[&str]) -> Result<()> {
-        let mut req = self
-            .http
-            .get(self.web_url("markissues"))
-            .query("action", "Wanted");
-        for id in issue_ids {
-            req = req.query("issueids[]", *id);
-        }
-        let resp = req.send().await.map_err(|e| match e {
-            HttpError::Status { status: 401, .. } => anyhow!(
-                "mylar /markissues: 401 — the web UI uses basic auth; set the endpoint's \
-                 web_username/web_password"
-            ),
-            e => self.transport("mylar /markissues", e),
-        })?;
-        match resp.body {
+        let mut params = vec![("action", "Wanted")];
+        params.extend(issue_ids.iter().map(|id| ("issueids[]", *id)));
+        match self.web_get("markissues", &params).await? {
             ResponseBody::Json { json }
                 if json.get("status").and_then(|s| s.as_str()) == Some("success") =>
             {
@@ -296,22 +284,53 @@ impl Mylar {
         }
     }
 
-    /// Run Mylar's search over every Wanted issue. Mylar answers a plain `OK`
-    /// once the search returns, which is at once when one is already running.
-    pub async fn force_search(&self) -> Result<()> {
-        match self.api_raw("forceSearch", &[]).await? {
-            ResponseBody::Text { text } if text.trim() == "OK" => Ok(()),
+    /// Recheck a series' files against its issues through the web UI's
+    /// `/forceRescan` (`updater.forceRescan`), which sets each issue's status
+    /// from what is on disk. It runs inline, so the reply comes once the scan
+    /// is done: an empty 200. Mylar ignores an id it does not track.
+    pub async fn force_rescan(&self, comic_id: &str) -> Result<()> {
+        match self
+            .web_get("forceRescan", &[("ComicID", comic_id)])
+            .await?
+        {
+            ResponseBody::Text { text } if text.trim().is_empty() => Ok(()),
             ResponseBody::Text { text } => bail!(
-                "mylar forceSearch: unexpected reply: {}",
+                "mylar /forceRescan: unexpected reply (forms login page?): {}",
                 clip(&self.redact(&text))
             ),
-            ResponseBody::Json { json } => match refusal(&json) {
-                Some(msg) => bail!("mylar forceSearch refused: {}", self.redact(msg)),
-                None => bail!(
-                    "mylar forceSearch: unexpected reply: {}",
-                    clip(&self.redact(&json.to_string()))
-                ),
-            },
+            ResponseBody::Json { json } => bail!(
+                "mylar /forceRescan: unexpected reply: {}",
+                clip(&self.redact(&json.to_string()))
+            ),
+        }
+    }
+
+    /// Rename a series' matched files to `file_format` through the web UI's
+    /// `/manualRename`, which runs inline and answers `{"status": "success"}`.
+    /// It answers an empty body, having renamed nothing or only some files,
+    /// when `file_format` is blank or a file move fails.
+    pub async fn manual_rename(&self, comic_id: &str) -> Result<()> {
+        match self
+            .web_get("manualRename", &[("comicid", comic_id)])
+            .await?
+        {
+            ResponseBody::Json { json }
+                if json.get("status").and_then(|s| s.as_str()) == Some("success") =>
+            {
+                Ok(())
+            }
+            ResponseBody::Text { text } if text.trim().is_empty() => bail!(
+                "mylar /manualRename stopped early: file_format is blank or a file move \
+                 failed (Mylar logs which); files may be partly renamed"
+            ),
+            ResponseBody::Text { text } => bail!(
+                "mylar /manualRename: unexpected reply (forms login page?): {}",
+                clip(&self.redact(&text))
+            ),
+            ResponseBody::Json { json } => bail!(
+                "mylar /manualRename: unexpected reply: {}",
+                clip(&self.redact(&json.to_string()))
+            ),
         }
     }
 
@@ -411,6 +430,21 @@ impl Mylar {
                 clip(&self.redact(&json.to_string()))
             ),
         }
+    }
+
+    async fn web_get(&self, route: &str, params: &[(&str, &str)]) -> Result<ResponseBody> {
+        let mut req = self.http.get(self.web_url(route));
+        for (k, v) in params {
+            req = req.query(*k, *v);
+        }
+        let resp = req.send().await.map_err(|e| match e {
+            HttpError::Status { status: 401, .. } => anyhow!(
+                "mylar /{route}: 401 — the web UI uses basic auth; set the endpoint's \
+                 web_username/web_password"
+            ),
+            e => self.transport(&format!("mylar /{route}"), e),
+        })?;
+        Ok(resp.body)
     }
 
     /// Transport errors carry the request URL, which holds the API key in its
@@ -630,8 +664,10 @@ mod tests {
         assert!(!err.contains("hunter2"), "{err}");
         let err = format!("{:#}", m.mark_wanted(&["1"]).await.unwrap_err());
         assert!(!err.contains("hunter2"), "{err}");
-        let err = format!("{:#}", m.force_search().await.unwrap_err());
-        assert!(!err.contains("SECRETKEY123"), "{err}");
+        let err = format!("{:#}", m.force_rescan("1").await.unwrap_err());
+        assert!(!err.contains("hunter2"), "{err}");
+        let err = format!("{:#}", m.manual_rename("1").await.unwrap_err());
+        assert!(!err.contains("hunter2"), "{err}");
     }
 
     #[tokio::test]

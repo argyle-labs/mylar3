@@ -11,6 +11,7 @@ mod definitions;
 pub mod execute;
 pub mod issues;
 pub mod remediate;
+pub mod series;
 pub mod status;
 pub mod tools;
 

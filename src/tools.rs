@@ -9,6 +9,8 @@
 //!   - `mylar3.backlog.process`  queue Mylar's post-processor over a completed-downloads folder (dry run by default)
 //!   - `mylar3.series.search`    resolve a series name to ComicVine volume ids
 //!   - `mylar3.issues.want`      queue specific issues of a series for download (dry run by default)
+//!   - `mylar3.series.rescan`    sync series' issue statuses with the files on disk (dry run by default)
+//!   - `mylar3.series.rename`    rename series' files to Mylar's `file_format` (dry run by default)
 
 use plugin_toolkit::prelude::*;
 
@@ -16,6 +18,7 @@ use crate::api::Mylar;
 use crate::execute;
 use crate::issues::{self, IssuesWant, SeriesSearch};
 use crate::remediate::{self, BacklogProcess, ConfigureReport};
+use crate::series::{self, SeriesRenameReport, SeriesRescanReport};
 use crate::status::{self, StatusReport};
 
 #[endpoint_resource(plugin = "mylar3")]
@@ -192,6 +195,11 @@ pub struct IssuesWantArgs {
     #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
     #[serde(default = "default_true")]
     pub add_if_missing: bool,
+    /// Queue requested issues that are Downloaded or Snatched too, e.g. when
+    /// Mylar matched a file it does not manage.
+    #[arg(long)]
+    #[serde(default)]
+    pub requeue_downloaded: bool,
     /// Apply. Omitted, reports what would be added and queued.
     #[arg(long)]
     #[serde(default)]
@@ -203,11 +211,12 @@ fn default_true() -> bool {
 }
 
 /// **Want specific issues**: match each requested number against the series'
-/// issues in Mylar, mark those not already Wanted, Snatched or Downloaded as
-/// Wanted (web `/markissues`), confirm each on a re-read, then run one
-/// `forceSearch`. A series Mylar does not track is added first (`addComic`)
-/// when `add_if_missing`, waiting for its background import. Without
-/// `execute`, reports the plan and changes nothing.
+/// issues in Mylar, mark those not already Wanted, Snatched or Downloaded
+/// (unless `requeue_downloaded`) as Wanted through web `/markissues`, which
+/// starts Mylar's search for them, and confirm each on a re-read. A series
+/// Mylar does not track is added first (`addComic`) when `add_if_missing`,
+/// waiting for its background import to settle. Without `execute`, reports
+/// the plan and changes nothing.
 #[orca_tool(
     domain = "mylar3",
     verb = "issues.want",
@@ -224,6 +233,70 @@ async fn mylar3_issues_want(args: IssuesWantArgs, ctx: &ToolCtx) -> Result<Issue
         &args.comic_id,
         &args.issues,
         args.add_if_missing,
+        args.requeue_downloaded,
+        args.execute,
+        issues::DEFAULT_WAIT,
+    )
+    .await
+}
+
+#[orca_struct(args)]
+pub struct SeriesIdsArgs {
+    /// Registered mylar3 endpoint name.
+    #[arg(long)]
+    pub name: String,
+    /// ComicVine volume ids of series Mylar tracks, e.g. `4050,4051`.
+    #[arg(long, value_delimiter = ',', required = true)]
+    pub comic_ids: Vec<String>,
+    /// Apply. Omitted, reports each series and changes nothing.
+    #[arg(long)]
+    #[serde(default)]
+    pub execute: bool,
+}
+
+/// **Rescan series files**: run Mylar's file recheck (web `/forceRescan`) on
+/// each series so issue statuses match the files on disk, then report the
+/// before and after status counts once a re-read settles. Without `execute`,
+/// reports each series' current counts and changes nothing.
+#[orca_tool(
+    domain = "mylar3",
+    verb = "series.rescan",
+    role = "admin",
+    execute_gated = false
+)]
+async fn mylar3_series_rescan(args: SeriesIdsArgs, ctx: &ToolCtx) -> Result<SeriesRescanReport> {
+    const TOOL: &str = "mylar3.series.rescan";
+    execute::require_admin(TOOL, ctx)?;
+    let m = connect(&args.name).await?;
+    series::rescan(
+        &args.name,
+        &m,
+        &args.comic_ids,
+        args.execute,
+        issues::DEFAULT_WAIT,
+    )
+    .await
+}
+
+/// **Rename series files**: rename each series' matched files to Mylar's
+/// `file_format` (web `/manualRename`), rescan, and report the before and
+/// after status counts. Refuses when `file_format` is blank. Without
+/// `execute`, reports `file_format`, `rename_files` and which issues have
+/// files, and changes nothing.
+#[orca_tool(
+    domain = "mylar3",
+    verb = "series.rename",
+    role = "admin",
+    execute_gated = false
+)]
+async fn mylar3_series_rename(args: SeriesIdsArgs, ctx: &ToolCtx) -> Result<SeriesRenameReport> {
+    const TOOL: &str = "mylar3.series.rename";
+    execute::require_admin(TOOL, ctx)?;
+    let m = connect(&args.name).await?;
+    series::rename(
+        &args.name,
+        &m,
+        &args.comic_ids,
         args.execute,
         issues::DEFAULT_WAIT,
     )
@@ -307,6 +380,7 @@ mod tests {
                 comic_id: "4050".into(),
                 issues: vec!["1".into()],
                 add_if_missing: true,
+                requeue_downloaded: false,
                 execute: false,
             };
             let err = mylar3_issues_want(args, &ctx(role))
@@ -314,6 +388,27 @@ mod tests {
                 .unwrap_err()
                 .to_string();
             assert!(err.starts_with("mylar3.issues.want"), "{err}");
+        }
+    }
+
+    #[tokio::test]
+    async fn series_rescan_and_rename_require_admin_on_dry_run() {
+        let args = || SeriesIdsArgs {
+            name: "m".into(),
+            comic_ids: vec!["4050".into()],
+            execute: false,
+        };
+        for role in [Some("user"), None] {
+            let err = mylar3_series_rescan(args(), &ctx(role))
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.starts_with("mylar3.series.rescan"), "{err}");
+            let err = mylar3_series_rename(args(), &ctx(role))
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.starts_with("mylar3.series.rename"), "{err}");
         }
     }
 }
