@@ -573,6 +573,15 @@ mod tests {
         assert!(dbg.contains("<redacted>"));
     }
 
+    #[test]
+    fn client_diff_debug_withholds_secrets() {
+        let diff = plan(&ini(&table(&[])), &sab("http://s:8080", "NEWSECRET")).unwrap();
+        let dbg = format!("{diff:?}");
+        for secret in ["NEWSECRET", "SABKEY", "CVKEY", "KEY1", "TKEY", "GTOKEN"] {
+            assert!(!dbg.contains(secret), "{secret} in {dbg}");
+        }
+    }
+
     #[tokio::test]
     async fn dry_run_writes_nothing_and_redacts_secrets() {
         let before = table(&[]);
