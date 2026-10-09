@@ -76,9 +76,14 @@ pub struct ResolvedDownloadClient {
     pub api_key: Option<String>,
     /// Client category or label; defaults to [`category_map`]`("comics")`.
     pub category: Option<String>,
-    /// Folder the client completes into (or the blackhole/watch folder), as
-    /// Mylar's container sees it.
+    /// A folder as Mylar's container sees it: where SABnzbd/NZBGet complete
+    /// into (`sab_directory`, `nzbget_directory`), or the blackhole/watch
+    /// folder (`blackhole_dir`, `local_watchdir`).
     pub directory: Option<String>,
+    /// The folder a torrent client saves into, as the client sees it:
+    /// `qbittorrent_folder`, `deluge_download_directory`,
+    /// `transmission_directory`, `rtorrent_directory`.
+    pub client_directory: Option<String>,
     pub priority: Option<String>,
 }
 
@@ -88,12 +93,19 @@ impl std::fmt::Debug for ResolvedDownloadClient {
         f.debug_struct("ResolvedDownloadClient")
             .field("provider", &self.provider)
             .field("name", &self.name)
-            .field("url", &self.url)
+            .field(
+                "url",
+                &self
+                    .url
+                    .as_deref()
+                    .map(|u| if u.contains('@') { "<redacted>" } else { u }),
+            )
             .field("username", &self.username)
             .field("password", &self.password.as_ref().map(|_| "<redacted>"))
             .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
             .field("category", &self.category)
             .field("directory", &self.directory)
+            .field("client_directory", &self.client_directory)
             .field("priority", &self.priority)
             .finish()
     }
@@ -129,20 +141,108 @@ fn present(v: &Option<String>) -> Option<&str> {
     v.as_deref().map(str::trim).filter(|v| !v.is_empty())
 }
 
-/// `http(s)://host[:port]` split for NZBGet, which stores the port apart.
-fn split_port(url: &str) -> Result<(String, String)> {
+/// `priority` values Mylar's SABnzbd and NZBGet senders map (`search.py`,
+/// `nzbget.py`); anything else sends no priority or fails the send.
+const SAB_PRIORITIES: &[&str] = &["Default", "Low", "Normal", "High", "Paused"];
+const NZBGET_PRIORITIES: &[&str] = &[
+    "Default",
+    "Normal",
+    "Low",
+    "High",
+    "Very High",
+    "Force",
+    "Paused",
+];
+
+fn priority<'a>(value: Option<&'a str>, accepted: &[&str]) -> Result<Option<&'a str>> {
+    match value {
+        Some(p) if !accepted.contains(&p) => {
+            bail!("priority must be one of {}", accepted.join(", "))
+        }
+        _ => Ok(value),
+    }
+}
+
+/// Credentials belong in the username/password settings; in the url they
+/// would be stored under a key no redaction covers.
+fn refuse_userinfo(url: &str) -> Result<()> {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.contains('@') {
+        bail!("url must not carry credentials (user:pass@); give username and password");
+    }
+    Ok(())
+}
+
+fn http_url(url: &str) -> Result<Url> {
     let u = Url::parse(url).map_err(|_| anyhow!("url is not a valid URL"))?;
     if !matches!(u.scheme(), "http" | "https") {
         bail!("url must be http:// or https://");
     }
-    if u.path() != "/" && !u.path().is_empty() {
+    if u.host_str().is_none() {
+        bail!("url has no host");
+    }
+    Ok(u)
+}
+
+fn has_path(u: &Url) -> bool {
+    !matches!(u.path(), "" | "/") || u.query().is_some()
+}
+
+/// `http(s)://host[:port]` split for NZBGet, which stores the port apart.
+fn split_port(ini: &ConfigIni, url: &str) -> Result<(String, String)> {
+    let u = http_url(url)?;
+    if has_path(&u) {
         bail!("url must not carry a path; mylar3's nzbget_sub is not set by this tool");
+    }
+    // NZBGet's URL is host:port + nzbget_sub, so a saved one still applies.
+    if let Some(sub) = ini.get("nzbget_sub") {
+        bail!("mylar3 has nzbget_sub={sub} saved, which it would append to this url; clear it in Mylar first");
     }
     let host = u.host_str().ok_or_else(|| anyhow!("url has no host"))?;
     let port = u
         .port_or_known_default()
         .ok_or_else(|| anyhow!("url has no port"))?;
     Ok((format!("{}://{host}", u.scheme()), port.to_string()))
+}
+
+/// transmissionrpc uses a URL with a scheme verbatim, adding
+/// `/transmission/rpc` only to a bare `host:port`.
+fn transmission_url(url: &str) -> Result<String> {
+    let u = http_url(url)?;
+    Ok(if has_path(&u) {
+        url.to_string()
+    } else {
+        format!("{}/transmission/rpc", url.trim_end_matches('/'))
+    })
+}
+
+/// `(rtorrent_host, rtorrent_rpc_url)`: Mylar cleans the host to
+/// `scheme://host:port/` and appends the rpc url to it for http(s) only.
+fn rtorrent_url(ini: &ConfigIni, url: &str) -> Result<(String, Option<String>)> {
+    if !url.contains("://") {
+        bail!("rTorrent url needs a scheme, e.g. http://, https:// or scgi://");
+    }
+    let u = Url::parse(url).map_err(|_| anyhow!("url is not a valid URL"))?;
+    if !matches!(u.scheme(), "http" | "https") {
+        return Ok((url.to_string(), None));
+    }
+    if u.query().is_some() || u.fragment().is_some() {
+        bail!("rTorrent url must not carry a query or fragment");
+    }
+    let host = u.host_str().ok_or_else(|| anyhow!("url has no host"))?;
+    let base = match u.port() {
+        Some(port) => format!("{}://{host}:{port}", u.scheme()),
+        None => format!("{}://{host}", u.scheme()),
+    };
+    let rpc = u.path().trim_start_matches('/');
+    if !rpc.is_empty() {
+        return Ok((base, Some(rpc.to_string())));
+    }
+    if let Some(saved) = ini.get("rtorrent_rpc_url") {
+        bail!("mylar3 has rtorrent_rpc_url={saved} saved, which it would append to this url; give the url with its RPC path");
+    }
+    Ok((base, None))
 }
 
 /// Deluge's `host:port`: Mylar splits the setting on `:`, so no scheme.
@@ -163,13 +263,17 @@ type Targets = Vec<(&'static str, String)>;
 
 /// The settings `client` maps to, plus the supplied fields with no mylar3
 /// setting.
-fn targets(client: &ResolvedDownloadClient) -> Result<(Targets, Vec<String>)> {
+fn targets(ini: &ConfigIni, client: &ResolvedDownloadClient) -> Result<(Targets, Vec<String>)> {
     use ClientProvider::*;
     let provider = client
         .provider
         .ok_or_else(|| anyhow!("download client '{}' has no provider", client.name))?;
     let url = present(&client.url);
-    let need_url = || url.ok_or_else(|| anyhow!("{provider:?} needs a url"));
+    let need_url = || -> Result<&str> {
+        let url = url.ok_or_else(|| anyhow!("{provider:?} needs a url"))?;
+        refuse_userinfo(url)?;
+        Ok(url)
+    };
     let need_dir =
         || present(&client.directory).ok_or_else(|| anyhow!("{provider:?} needs a directory"));
     let category = present(&client.category)
@@ -185,32 +289,44 @@ fn targets(client: &ResolvedDownloadClient) -> Result<(Targets, Vec<String>)> {
     };
     match provider {
         Sabnzbd => {
-            put("sab_host", Some(need_url()?), "url");
+            let url = need_url()?;
+            http_url(url)?;
+            put("sab_host", Some(url), "url");
             let key =
                 present(&client.api_key).ok_or_else(|| anyhow!("Sabnzbd needs an api_key"))?;
             put("sab_apikey", Some(key), "api_key");
             put("sab_username", present(&client.username), "username");
             put("sab_password", present(&client.password), "password");
             put("sab_category", category.as_deref(), "category");
-            put("sab_priority", present(&client.priority), "priority");
+            put(
+                "sab_priority",
+                priority(present(&client.priority), SAB_PRIORITIES)?,
+                "priority",
+            );
             if let Some(dir) = present(&client.directory) {
                 put("sab_directory", Some(dir), "directory");
                 put("sab_to_mylar", Some("True"), "directory");
             }
         }
         Nzbget => {
-            let (host, port) = split_port(need_url()?)?;
+            let (host, port) = split_port(ini, need_url()?)?;
             put("nzbget_host", Some(&host), "url");
             put("nzbget_port", Some(&port), "url");
             put("nzbget_username", present(&client.username), "username");
             put("nzbget_password", present(&client.password), "password");
             put("nzbget_category", category.as_deref(), "category");
-            put("nzbget_priority", present(&client.priority), "priority");
+            put(
+                "nzbget_priority",
+                priority(present(&client.priority), NZBGET_PRIORITIES)?,
+                "priority",
+            );
             put("nzbget_directory", present(&client.directory), "directory");
         }
         Blackhole => put("blackhole_dir", Some(need_dir()?), "directory"),
         Qbittorrent => {
-            put("qbittorrent_host", Some(need_url()?), "url");
+            let url = need_url()?;
+            http_url(url)?;
+            put("qbittorrent_host", Some(url), "url");
             put(
                 "qbittorrent_username",
                 present(&client.username),
@@ -224,23 +340,32 @@ fn targets(client: &ResolvedDownloadClient) -> Result<(Targets, Vec<String>)> {
             put("qbittorrent_label", category.as_deref(), "category");
             put(
                 "qbittorrent_folder",
-                present(&client.directory),
-                "directory",
+                present(&client.client_directory),
+                "client_directory",
             );
         }
         Deluge => {
-            put("deluge_host", Some(&host_port(need_url()?)?), "url");
+            let host = host_port(need_url()?)?;
+            // deluge.py refuses to connect without both.
+            if present(&client.username).is_none() || present(&client.password).is_none() {
+                bail!("Deluge needs a username and password");
+            }
+            put("deluge_host", Some(&host), "url");
             put("deluge_username", present(&client.username), "username");
             put("deluge_password", present(&client.password), "password");
             put("deluge_label", category.as_deref(), "category");
             put(
                 "deluge_download_directory",
-                present(&client.directory),
-                "directory",
+                present(&client.client_directory),
+                "client_directory",
             );
         }
         Transmission => {
-            put("transmission_host", Some(need_url()?), "url");
+            put(
+                "transmission_host",
+                Some(&transmission_url(need_url()?)?),
+                "url",
+            );
             put(
                 "transmission_username",
                 present(&client.username),
@@ -253,19 +378,21 @@ fn targets(client: &ResolvedDownloadClient) -> Result<(Targets, Vec<String>)> {
             );
             put(
                 "transmission_directory",
-                present(&client.directory),
-                "directory",
+                present(&client.client_directory),
+                "client_directory",
             );
         }
         Rtorrent => {
-            put("rtorrent_host", Some(need_url()?), "url");
+            let (host, rpc) = rtorrent_url(ini, need_url()?)?;
+            put("rtorrent_host", Some(&host), "url");
+            put("rtorrent_rpc_url", rpc.as_deref(), "url");
             put("rtorrent_username", present(&client.username), "username");
             put("rtorrent_password", present(&client.password), "password");
             put("rtorrent_label", category.as_deref(), "category");
             put(
                 "rtorrent_directory",
-                present(&client.directory),
-                "directory",
+                present(&client.client_directory),
+                "client_directory",
             );
         }
         Utorrent => {
@@ -291,6 +418,10 @@ fn targets(client: &ResolvedDownloadClient) -> Result<(Targets, Vec<String>)> {
         ("api_key", present(&client.api_key).is_some()),
         ("category", present(&client.category).is_some()),
         ("directory", present(&client.directory).is_some()),
+        (
+            "client_directory",
+            present(&client.client_directory).is_some(),
+        ),
         ("priority", present(&client.priority).is_some()),
     ];
     let ignored = supplied
@@ -303,7 +434,7 @@ fn targets(client: &ResolvedDownloadClient) -> Result<(Targets, Vec<String>)> {
 
 /// The settings `client` changes, against Mylar's current `ini`.
 pub fn plan(ini: &ConfigIni, client: &ResolvedDownloadClient) -> Result<ClientDiff> {
-    let (targets, ignored) = targets(client)?;
+    let (targets, ignored) = targets(ini, client)?;
     let changes = targets
         .into_iter()
         .filter(|(key, value)| !write::is_stored(ini, key, value))
@@ -376,8 +507,12 @@ mod tests {
             .collect()
     }
 
+    fn try_targets(c: &ResolvedDownloadClient) -> Result<(Targets, Vec<String>)> {
+        targets(&ini(&table(&[])), c)
+    }
+
     fn targets_of(c: &ResolvedDownloadClient) -> Vec<(&'static str, String)> {
-        targets(c).unwrap().0
+        try_targets(c).unwrap().0
     }
 
     #[test]
@@ -393,8 +528,8 @@ mod tests {
     #[test]
     fn sab_plan_changes_only_what_differs_in_stored_form() {
         let ini = ini(&table(&[]));
-        // Same host without scheme and with a trailing slash stores identically.
-        let diff = plan(&ini, &sab("10.0.0.15:8080/", "SABKEY")).unwrap();
+        // A trailing slash is equivalent to none.
+        let diff = plan(&ini, &sab("http://10.0.0.15:8080/", "SABKEY")).unwrap();
         assert_eq!(
             keys(&diff),
             vec![("sab_category", "comics"), ("sab_to_mylar", "True")]
@@ -434,30 +569,50 @@ mod tests {
                 url: Some(url.into()),
                 ..client(ClientProvider::Nzbget)
             };
-            targets(&c).unwrap_err().to_string()
+            try_targets(&c).unwrap_err().to_string()
         };
         assert!(bad("https://nzb.example:6789/nzbget").contains("path"));
         assert!(bad("ftp://nzb.example:6789").contains("http"));
     }
 
+    fn deluge(url: &str) -> ResolvedDownloadClient {
+        ResolvedDownloadClient {
+            url: Some(url.into()),
+            username: Some("localclient".into()),
+            password: Some("PW".into()),
+            ..client(ClientProvider::Deluge)
+        }
+    }
+
     #[test]
-    fn deluge_stores_bare_host_port() {
+    fn deluge_stores_bare_host_port_and_needs_credentials() {
         for url in ["http://10.0.0.20:58846", "10.0.0.20:58846"] {
-            let c = ResolvedDownloadClient {
-                url: Some(url.into()),
-                ..client(ClientProvider::Deluge)
-            };
+            let c = deluge(url);
             assert_eq!(
                 targets_of(&c)[0],
                 ("deluge_host", "10.0.0.20:58846".to_string()),
                 "{url}"
             );
         }
-        let c = ResolvedDownloadClient {
-            url: Some("10.0.0.20".into()),
-            ..client(ClientProvider::Deluge)
-        };
-        assert!(targets(&c).unwrap_err().to_string().contains("port"));
+        assert!(try_targets(&deluge("10.0.0.20"))
+            .unwrap_err()
+            .to_string()
+            .contains("port"));
+        for c in [
+            ResolvedDownloadClient {
+                username: None,
+                ..deluge("10.0.0.20:58846")
+            },
+            ResolvedDownloadClient {
+                password: Some(" ".into()),
+                ..deluge("10.0.0.20:58846")
+            },
+        ] {
+            assert!(try_targets(&c)
+                .unwrap_err()
+                .to_string()
+                .contains("username and password"));
+        }
     }
 
     #[test]
@@ -466,7 +621,7 @@ mod tests {
             url: Some("http://10.0.0.16:8080".into()),
             username: Some("admin".into()),
             password: Some("PW".into()),
-            directory: Some("/downloads/torrents".into()),
+            client_directory: Some("/downloads/torrents".into()),
             ..client(ClientProvider::Qbittorrent)
         };
         assert_eq!(
@@ -488,8 +643,8 @@ mod tests {
             (ClientProvider::Deluge, "4"),
         ] {
             let c = ResolvedDownloadClient {
-                url: Some("http://h:1".into()),
-                ..client(provider)
+                provider: Some(provider),
+                ..deluge("http://h:1")
             };
             assert!(
                 targets_of(&c).contains(&("torrent_downloader", value.to_string())),
@@ -499,13 +654,163 @@ mod tests {
     }
 
     #[test]
+    fn transmission_gets_its_rpc_path_unless_one_is_given() {
+        let host = |url: &str| {
+            let c = ResolvedDownloadClient {
+                url: Some(url.into()),
+                ..client(ClientProvider::Transmission)
+            };
+            targets_of(&c)[0].1.clone()
+        };
+        assert_eq!(
+            host("http://10.0.0.15:9091"),
+            "http://10.0.0.15:9091/transmission/rpc"
+        );
+        assert_eq!(
+            host("http://10.0.0.15:9091/"),
+            "http://10.0.0.15:9091/transmission/rpc"
+        );
+        assert_eq!(
+            host("https://t.example/custom/rpc"),
+            "https://t.example/custom/rpc"
+        );
+    }
+
+    #[test]
+    fn rtorrent_splits_the_rpc_path_out_of_the_host() {
+        let c = |url: &str| ResolvedDownloadClient {
+            url: Some(url.into()),
+            ..client(ClientProvider::Rtorrent)
+        };
+        let t = targets_of(&c("https://rt.example:8443/user/RPC2"));
+        assert_eq!(
+            t[0],
+            ("rtorrent_host", "https://rt.example:8443".to_string())
+        );
+        assert_eq!(t[1], ("rtorrent_rpc_url", "user/RPC2".to_string()));
+        let t = targets_of(&c("http://10.0.0.17:5000"));
+        assert_eq!(t[0], ("rtorrent_host", "http://10.0.0.17:5000".to_string()));
+        assert!(!t.iter().any(|(k, _)| *k == "rtorrent_rpc_url"));
+        let t = targets_of(&c("scgi://10.0.0.17:5000"));
+        assert_eq!(t[0], ("rtorrent_host", "scgi://10.0.0.17:5000".to_string()));
+
+        let saved = ini_with(&[("rtorrent_rpc_url", "RPC2")]);
+        let err = targets(&saved, &c("http://10.0.0.17:5000"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("rtorrent_rpc_url=RPC2"), "{err}");
+        assert!(targets(&saved, &c("http://10.0.0.17:5000/RPC2")).is_ok());
+        assert!(try_targets(&c("10.0.0.17:5000"))
+            .unwrap_err()
+            .to_string()
+            .contains("scheme"));
+    }
+
+    #[test]
+    fn urls_refuse_credentials_and_need_http_where_mylar_does() {
+        let err = |provider: ClientProvider, url: &str| {
+            let c = ResolvedDownloadClient {
+                provider: Some(provider),
+                url: Some(url.into()),
+                ..sab("http://unused", "K")
+            };
+            try_targets(&c).unwrap_err().to_string()
+        };
+        for provider in [
+            ClientProvider::Sabnzbd,
+            ClientProvider::Nzbget,
+            ClientProvider::Qbittorrent,
+            ClientProvider::Deluge,
+            ClientProvider::Transmission,
+            ClientProvider::Rtorrent,
+            ClientProvider::Utorrent,
+        ] {
+            for url in ["http://user:PW@h:1", "user:PW@h:1"] {
+                let e = err(provider, url);
+                assert!(
+                    e.contains("credentials") && !e.contains("PW"),
+                    "{provider:?}: {e}"
+                );
+            }
+        }
+        for provider in [
+            ClientProvider::Sabnzbd,
+            ClientProvider::Qbittorrent,
+            ClientProvider::Transmission,
+        ] {
+            assert!(err(provider, "ftp://h:1").contains("http"), "{provider:?}");
+            assert!(
+                err(provider, "h.example:1").contains("http"),
+                "{provider:?}"
+            );
+        }
+        let c = ResolvedDownloadClient {
+            url: Some("http://user:PW@h:1".into()),
+            ..client(ClientProvider::Sabnzbd)
+        };
+        assert!(!format!("{c:?}").contains("PW"));
+    }
+
+    #[test]
+    fn priorities_must_be_words_mylar_maps() {
+        let with = |provider: ClientProvider, p: &str| {
+            let c = ResolvedDownloadClient {
+                provider: Some(provider),
+                url: Some("http://h:1".into()),
+                priority: Some(p.into()),
+                ..sab("http://unused", "K")
+            };
+            try_targets(&c)
+        };
+        assert!(with(ClientProvider::Sabnzbd, "High").is_ok());
+        assert!(with(ClientProvider::Sabnzbd, "Force").is_err());
+        assert!(with(ClientProvider::Sabnzbd, "high").is_err());
+        assert!(with(ClientProvider::Nzbget, "Very High").is_ok());
+        assert!(with(ClientProvider::Nzbget, "Force").is_ok());
+        let err = with(ClientProvider::Nzbget, "2").unwrap_err().to_string();
+        assert!(err.contains("Very High"), "{err}");
+    }
+
+    #[test]
+    fn nzbget_refuses_a_saved_sub_path_it_would_keep() {
+        let c = ResolvedDownloadClient {
+            url: Some("http://nzb:6789".into()),
+            ..client(ClientProvider::Nzbget)
+        };
+        let saved = ini_with(&[("nzbget_sub", "/nzbget")]);
+        let err = targets(&saved, &c).unwrap_err().to_string();
+        assert!(err.contains("nzbget_sub"), "{err}");
+    }
+
+    #[test]
+    fn directories_split_by_whose_view_they_are() {
+        let c = ResolvedDownloadClient {
+            url: Some("http://q:8080".into()),
+            directory: Some("/mylar/downloads".into()),
+            client_directory: Some("/data/torrents".into()),
+            ..client(ClientProvider::Qbittorrent)
+        };
+        let (t, ignored) = try_targets(&c).unwrap();
+        assert!(t.contains(&("qbittorrent_folder", "/data/torrents".to_string())));
+        assert_eq!(ignored, vec!["directory".to_string()]);
+
+        let c = ResolvedDownloadClient {
+            client_directory: Some("/data/complete".into()),
+            ..sab("http://s:8080", "K")
+        };
+        let (t, ignored) = try_targets(&c).unwrap();
+        assert!(t.contains(&("sab_directory", "/downloads/complete".to_string())));
+        assert_eq!(ignored, vec!["client_directory".to_string()]);
+    }
+
+    #[test]
     fn folder_clients_need_a_directory_and_report_ignored_fields() {
         let c = ResolvedDownloadClient {
             url: Some("http://unused:1".into()),
             directory: Some("/watch".into()),
             ..client(ClientProvider::Watchdir)
         };
-        let (t, ignored) = targets(&c).unwrap();
+        let (t, ignored) = try_targets(&c).unwrap();
         assert_eq!(
             t,
             vec![
@@ -516,7 +821,7 @@ mod tests {
             ]
         );
         assert_eq!(ignored, vec!["url".to_string()]);
-        assert!(targets(&client(ClientProvider::Blackhole))
+        assert!(try_targets(&client(ClientProvider::Blackhole))
             .unwrap_err()
             .to_string()
             .contains("directory"));
@@ -528,7 +833,7 @@ mod tests {
             ..client(ClientProvider::Transmission)
         };
         assert_eq!(
-            targets(&c).unwrap().1,
+            try_targets(&c).unwrap().1,
             vec!["category".to_string(), "priority".to_string()]
         );
     }
@@ -539,7 +844,7 @@ mod tests {
             name: "x".into(),
             ..Default::default()
         };
-        assert!(targets(&no_provider)
+        assert!(try_targets(&no_provider)
             .unwrap_err()
             .to_string()
             .contains("no provider"));
@@ -547,7 +852,7 @@ mod tests {
             url: Some("http://s:8080".into()),
             ..client(ClientProvider::Sabnzbd)
         };
-        assert!(targets(&no_key)
+        assert!(try_targets(&no_key)
             .unwrap_err()
             .to_string()
             .contains("api_key"));
@@ -555,8 +860,8 @@ mod tests {
             api_key: Some("  ".into()),
             ..no_key.clone()
         };
-        assert!(targets(&blank_key).is_err());
-        assert!(targets(&client(ClientProvider::Qbittorrent))
+        assert!(try_targets(&blank_key).is_err());
+        assert!(try_targets(&client(ClientProvider::Qbittorrent))
             .unwrap_err()
             .to_string()
             .contains("url"));
