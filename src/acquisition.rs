@@ -596,7 +596,7 @@ mod tests {
     async fn execute_posts_exactly_the_client_fields() {
         let before = table(&[]);
         let after = table(&[
-            ("sab_host", "http://10.0.0.99:8080"),
+            ("sab_host", "http://10.0.0.99:8080/"),
             ("sab_apikey", "NEWSECRET"),
             ("sab_category", "comics"),
             ("sab_to_mylar", "True"),
@@ -641,6 +641,17 @@ mod tests {
             !err.contains("NEWSECRET") && !err.contains("SABKEY"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn saved_value_in_posted_form_is_in_sync() {
+        let saved = ini_with(&[
+            ("sab_host", "http://10.0.0.15:8080/"),
+            ("sab_category", "comics"),
+            ("sab_to_mylar", "True"),
+        ]);
+        let diff = plan(&saved, &sab("http://10.0.0.15:8080", "SABKEY")).unwrap();
+        assert!(diff.changes.is_empty(), "{:?}", keys(&diff));
     }
 
     #[tokio::test]
