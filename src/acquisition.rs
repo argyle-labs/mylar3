@@ -132,7 +132,8 @@ pub struct ClientApply {
     /// Mylar accepted the settings form.
     pub applied: bool,
     /// A re-read after the write shows every change and nothing else moved
-    /// (Mylar's in-memory settings, not proof of the `config.ini` write).
+    /// (the configparser values Mylar writes to `config.ini`, not proof the
+    /// file write reached disk).
     pub verified: bool,
     pub dry_run: bool,
 }
