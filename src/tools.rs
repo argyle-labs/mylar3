@@ -7,11 +7,14 @@
 //!   - `mylar3.status`           search reach, completed-download handling, stuck grabs, torrent wiring
 //!   - `mylar3.configure`        fix settings drift through the web settings form (dry run by default)
 //!   - `mylar3.backlog.process`  queue Mylar's post-processor over a completed-downloads folder (dry run by default)
+//!   - `mylar3.series.search`    resolve a series name to ComicVine volume ids
+//!   - `mylar3.issues.want`      queue specific issues of a series for download (dry run by default)
 
 use plugin_toolkit::prelude::*;
 
 use crate::api::Mylar;
 use crate::execute;
+use crate::issues::{self, IssuesWant, SeriesSearch};
 use crate::remediate::{self, BacklogProcess, ConfigureReport};
 use crate::status::{self, StatusReport};
 
@@ -154,6 +157,79 @@ async fn mylar3_backlog_process(args: BacklogArgs, ctx: &ToolCtx) -> Result<Back
     remediate::process_backlog(&args.name, &m, &args.folder, args.stuck_hours, args.execute).await
 }
 
+#[orca_struct(args)]
+pub struct SeriesSearchArgs {
+    /// Registered mylar3 endpoint name.
+    #[arg(long)]
+    pub name: String,
+    /// Series name to search ComicVine for.
+    #[arg(long)]
+    pub query: String,
+}
+
+/// Search ComicVine through Mylar (`findComic`) and list matching series with
+/// their volume id, start year, issue count, publisher, and whether Mylar
+/// already tracks them. Feed `comic_id` to `mylar3.issues.want`.
+#[orca_tool(domain = "mylar3", verb = "series.search", role = "read")]
+async fn mylar3_series_search(args: SeriesSearchArgs, _ctx: &ToolCtx) -> Result<SeriesSearch> {
+    let m = connect(&args.name).await?;
+    issues::search(&args.name, &m, &args.query).await
+}
+
+#[orca_struct(args)]
+pub struct IssuesWantArgs {
+    /// Registered mylar3 endpoint name.
+    #[arg(long)]
+    pub name: String,
+    /// ComicVine volume id of the series (see `mylar3.series.search`).
+    #[arg(long)]
+    pub comic_id: String,
+    /// Issue numbers as printed, e.g. `1,22,605.1`; `1`, `001` and `1.0` match
+    /// the same issue.
+    #[arg(long, value_delimiter = ',', required = true)]
+    pub issues: Vec<String>,
+    /// Add the series to Mylar first when it is not tracked.
+    #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+    #[serde(default = "default_true")]
+    pub add_if_missing: bool,
+    /// Apply. Omitted, reports what would be added and queued.
+    #[arg(long)]
+    #[serde(default)]
+    pub execute: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// **Want specific issues**: match each requested number against the series'
+/// issues in Mylar, mark those not already Wanted, Snatched or Downloaded as
+/// Wanted (web `/markissues`), confirm each on a re-read, then run one
+/// `forceSearch`. A series Mylar does not track is added first (`addComic`)
+/// when `add_if_missing`, waiting for its background import. Without
+/// `execute`, reports the plan and changes nothing.
+#[orca_tool(
+    domain = "mylar3",
+    verb = "issues.want",
+    role = "admin",
+    execute_gated = false
+)]
+async fn mylar3_issues_want(args: IssuesWantArgs, ctx: &ToolCtx) -> Result<IssuesWant> {
+    const TOOL: &str = "mylar3.issues.want";
+    execute::require_admin(TOOL, ctx)?;
+    let m = connect(&args.name).await?;
+    issues::want(
+        &args.name,
+        &m,
+        &args.comic_id,
+        &args.issues,
+        args.add_if_missing,
+        args.execute,
+        issues::DEFAULT_WAIT,
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,6 +296,24 @@ mod tests {
                 .unwrap_err()
                 .to_string();
             assert!(err.starts_with("mylar3.backlog.process"), "{err}");
+        }
+    }
+
+    #[tokio::test]
+    async fn issues_want_requires_admin_on_dry_run() {
+        for role in [Some("user"), None] {
+            let args = IssuesWantArgs {
+                name: "m".into(),
+                comic_id: "4050".into(),
+                issues: vec!["1".into()],
+                add_if_missing: true,
+                execute: false,
+            };
+            let err = mylar3_issues_want(args, &ctx(role))
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.starts_with("mylar3.issues.want"), "{err}");
         }
     }
 }

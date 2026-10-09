@@ -18,6 +18,8 @@ generic `service.*` surface. Runtimes: **docker,podman,lxc**.
 - [x] `status` — usenet retention vs oldest Wanted issue, completed-download handling, issues stuck at Snatched, search delay, torrent search without a client
 - [x] `configure` — converge `usenet_retention` (and `nzb_downloader` when SABnzbd is set but unused) through the web settings form; dry run by default
 - [x] `backlog.process` — queue Mylar's post-processor over a folder inside `sab_directory`/`check_folder`, clear of the library; dry run by default
+- [x] `series.search` — find a series on ComicVine through Mylar (`findComic`) and return its volume id
+- [x] `issues.want` — mark specific issue numbers of a series Wanted (adding the series first if missing), then search once; dry run by default
 
 ## Provided generically by orca (NO code here)
 - `deploy` — `service.deploy` → `deploy_target.launch(WorkloadSpec)`

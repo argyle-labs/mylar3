@@ -9,6 +9,7 @@
 pub mod api;
 mod definitions;
 pub mod execute;
+pub mod issues;
 pub mod remediate;
 pub mod status;
 pub mod tools;

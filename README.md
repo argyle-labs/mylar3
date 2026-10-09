@@ -85,6 +85,8 @@ orca mylar3.status --name comics                      # findings: retention, pos
 orca mylar3.configure --name comics                   # dry run: reports settings drift
 orca mylar3.configure --name comics --usenet-retention 6000 --execute
 orca mylar3.backlog.process --name comics --folder /downloads/completed/comics --execute
+orca mylar3.series.search --name comics --query "Saga"     # candidates with ComicVine volume ids
+orca mylar3.issues.want --name comics --comic-id 4050 --issues 1,22,605.1 --execute
 ```
 
 Mylar has no per-setting write: `mylar3.configure --execute` submits the web
@@ -95,6 +97,14 @@ False), fails if the settings changed since the plan, and fails, listing what
 moved, if anything besides the planned changes moved on write. Without `--usenet-retention` it only
 raises retention below 6000. `backlog.process` only accepts a folder inside
 `sab_directory` or `check_folder` and clear of the library.
+
+`issues.want` matches issue numbers ignoring zero padding (`1`, `001`, `1.0`)
+and leaves issues already Wanted, Snatched or Downloaded alone. It adds a
+missing series with `addComic` (unless `--add-if-missing false`) and waits up to
+three minutes for Mylar's background import. It marks issues Wanted through the
+web UI's `/markissues` route, confirms each one on a re-read, and then runs one
+`forceSearch`. `/markissues` sits behind the web login like `/getConfig`, so
+the same `web_username`/`web_password` apply and forms login is not supported.
 
 `status`, `configure` and `backlog.process` all read Mylar's settings from the
 web UI's `/getConfig`, so when the web UI uses basic auth the endpoint needs

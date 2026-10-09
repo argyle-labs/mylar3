@@ -73,6 +73,60 @@ pub struct Snatch {
     pub provider: Option<String>,
 }
 
+/// One `findComic` candidate (`mb.findComic`, series mode). `haveit` is `"No"`
+/// or the library row `{comicid, status}` when the series is already in Mylar.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(crate = "plugin_toolkit::serde")]
+pub struct Candidate {
+    pub comicid: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub comicyear: Option<String>,
+    /// ComicVine's `count_of_issues`, sent as a string.
+    #[serde(default)]
+    pub issues: Option<serde_json::Value>,
+    #[serde(default)]
+    pub publisher: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub haveit: Option<serde_json::Value>,
+}
+
+/// `getComic`: the series row (empty when Mylar does not track the id) and its
+/// issues, under the column aliases of `_selectForComics`/`_selectForIssues`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(crate = "plugin_toolkit::serde")]
+pub struct ComicDetail {
+    #[serde(default)]
+    pub comic: Vec<ComicRow>,
+    #[serde(default)]
+    pub issues: Vec<IssueRow>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(crate = "plugin_toolkit::serde")]
+pub struct ComicRow {
+    #[serde(default)]
+    pub name: Option<String>,
+    /// `Loading` while an add or refresh is importing, then `Active`/`Paused`.
+    #[serde(default)]
+    pub status: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(crate = "plugin_toolkit::serde")]
+pub struct IssueRow {
+    /// `IssueID`.
+    pub id: String,
+    /// `Issue_Number`, as ComicVine writes it (`1`, `001`, `605.1`, `1AU`).
+    #[serde(default)]
+    pub number: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+}
+
 #[derive(Deserialize)]
 #[serde(crate = "plugin_toolkit::serde")]
 struct Envelope<T> {
@@ -193,6 +247,74 @@ impl Mylar {
         self.api("getHistory", &[]).await
     }
 
+    /// Search ComicVine through Mylar. Answers a bare list.
+    pub async fn find_comic(&self, query: &str) -> Result<Vec<Candidate>> {
+        self.api("findComic", &[("name", query)]).await
+    }
+
+    pub async fn comic(&self, comic_id: &str) -> Result<ComicDetail> {
+        self.api("getComic", &[("id", comic_id)]).await
+    }
+
+    /// Queue a series import; Mylar fetches its issues in the background.
+    pub async fn add_comic(&self, comic_id: &str) -> Result<String> {
+        self.api("addComic", &[("id", comic_id)]).await
+    }
+
+    /// Mark issues Wanted through the web UI's `/markissues` (`action=Wanted`,
+    /// one `issueids[]` per id). Mylar skips ids it already holds as Wanted and
+    /// starts a background search for the rest. Answers `{"status": "success"}`.
+    pub async fn mark_wanted(&self, issue_ids: &[&str]) -> Result<()> {
+        let mut req = self
+            .http
+            .get(self.web_url("markissues"))
+            .query("action", "Wanted");
+        for id in issue_ids {
+            req = req.query("issueids[]", *id);
+        }
+        let resp = req.send().await.map_err(|e| match e {
+            HttpError::Status { status: 401, .. } => anyhow!(
+                "mylar /markissues: 401 — the web UI uses basic auth; set the endpoint's \
+                 web_username/web_password"
+            ),
+            e => self.transport("mylar /markissues", e),
+        })?;
+        match resp.body {
+            ResponseBody::Json { json }
+                if json.get("status").and_then(|s| s.as_str()) == Some("success") =>
+            {
+                Ok(())
+            }
+            ResponseBody::Json { json } => bail!(
+                "mylar /markissues: unexpected reply: {}",
+                clip(&self.redact(&json.to_string()))
+            ),
+            ResponseBody::Text { text } => bail!(
+                "mylar /markissues: unexpected reply (forms login page?): {}",
+                clip(&self.redact(&text))
+            ),
+        }
+    }
+
+    /// Run Mylar's search over every Wanted issue. Mylar answers a plain `OK`
+    /// once the search returns, which is at once when one is already running.
+    pub async fn force_search(&self) -> Result<()> {
+        match self.api_raw("forceSearch", &[]).await? {
+            ResponseBody::Text { text } if text.trim() == "OK" => Ok(()),
+            ResponseBody::Text { text } => bail!(
+                "mylar forceSearch: unexpected reply: {}",
+                clip(&self.redact(&text))
+            ),
+            ResponseBody::Json { json } => match refusal(&json) {
+                Some(msg) => bail!("mylar forceSearch refused: {}", self.redact(msg)),
+                None => bail!(
+                    "mylar forceSearch: unexpected reply: {}",
+                    clip(&self.redact(&json.to_string()))
+                ),
+            },
+        }
+    }
+
     /// Queue post-processing of `folder` (a path inside Mylar's container).
     /// `nzb_name=Manual Run` makes Mylar scan the whole folder against its
     /// watchlist; a real job name is joined onto the folder and misses.
@@ -207,11 +329,7 @@ impl Mylar {
         let text = match body {
             ResponseBody::Text { text } => text,
             ResponseBody::Json { json } => {
-                if let Some(msg) = json
-                    .get("error")
-                    .and_then(|e| e.get("message"))
-                    .and_then(|m| m.as_str())
-                {
+                if let Some(msg) = refusal(&json) {
                     bail!("mylar forceProcess refused: {}", self.redact(msg));
                 }
                 json.as_str()
@@ -326,6 +444,12 @@ impl Mylar {
         };
         format!("{base}/{route}")
     }
+}
+
+fn refusal(json: &serde_json::Value) -> Option<&str> {
+    json.get("error")
+        .and_then(|e| e.get("message"))
+        .and_then(|m| m.as_str())
 }
 
 /// reqwest turns URL userinfo into an `Authorization: Basic` header.
@@ -504,6 +628,10 @@ mod tests {
         assert!(!err.contains("hunter2"), "{err}");
         let err = format!("{:#}", m.config_update(vec![]).await.unwrap_err());
         assert!(!err.contains("hunter2"), "{err}");
+        let err = format!("{:#}", m.mark_wanted(&["1"]).await.unwrap_err());
+        assert!(!err.contains("hunter2"), "{err}");
+        let err = format!("{:#}", m.force_search().await.unwrap_err());
+        assert!(!err.contains("SECRETKEY123"), "{err}");
     }
 
     #[tokio::test]
