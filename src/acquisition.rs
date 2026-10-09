@@ -193,17 +193,19 @@ fn has_path(u: &Url) -> bool {
     !matches!(u.path(), "" | "/") || u.query().is_some()
 }
 
-/// `http(s)://host[:port]` split for NZBGet, which stores the port apart.
-fn split_port(url: &str) -> Result<(String, String)> {
+/// `(nzbget_host, nzbget_port, nzbget_sub)`: Mylar builds NZBGet's URL as
+/// `host:port` + the sub path + `/xmlrpc`.
+fn nzbget_url(url: &str) -> Result<(String, String, String)> {
     let u = http_url(url)?;
-    if has_path(&u) {
-        bail!("url must not carry a path; mylar3's nzbget_sub is not set by this tool");
+    if u.query().is_some() || u.fragment().is_some() {
+        bail!("NZBGet url must not carry a query or fragment");
     }
     let host = u.host_str().ok_or_else(|| anyhow!("url has no host"))?;
     let port = u
         .port_or_known_default()
         .ok_or_else(|| anyhow!("url has no port"))?;
-    Ok((format!("{}://{host}", u.scheme()), port.to_string()))
+    let sub = u.path().trim_end_matches('/').to_string();
+    Ok((format!("{}://{host}", u.scheme()), port.to_string(), sub))
 }
 
 /// transmissionrpc uses a URL with a scheme verbatim, adding
@@ -333,12 +335,12 @@ fn targets(ini: &ConfigIni, client: &ResolvedDownloadClient) -> Result<(Targets,
             }
         }
         Nzbget => {
-            let (host, port) = split_port(need_url()?)?;
+            let (host, port, sub) = nzbget_url(need_url()?)?;
             put("nzbget_host", Some(&host), "url");
             put("nzbget_port", Some(&port), "url");
             put(
                 "nzbget_sub",
-                stale_or(ini, "nzbget_sub", "").as_deref(),
+                stale_or(ini, "nzbget_sub", &sub).as_deref(),
                 "url",
             );
             put("nzbget_username", present(&client.username), "username");
@@ -576,7 +578,7 @@ mod tests {
     }
 
     #[test]
-    fn nzbget_splits_the_port_and_refuses_paths() {
+    fn nzbget_splits_the_port_and_maps_the_path_to_its_sub() {
         let c = ResolvedDownloadClient {
             url: Some("https://nzb.example:6789".into()),
             username: Some("nzb".into()),
@@ -601,7 +603,16 @@ mod tests {
             };
             try_targets(&c).unwrap_err().to_string()
         };
-        assert!(bad("https://nzb.example:6789/nzbget").contains("path"));
+        let c = ResolvedDownloadClient {
+            url: Some("https://nzb.example:6789/nzbget/".into()),
+            ..client(ClientProvider::Nzbget)
+        };
+        assert!(targets_of(&c).contains(&("nzbget_sub", "/nzbget".to_string())));
+        let saved = ini_with(&[("nzbget_sub", "/nzbget")]);
+        assert!(!keys(&plan(&saved, &c).unwrap())
+            .iter()
+            .any(|(k, _)| *k == "nzbget_sub"));
+        assert!(bad("https://nzb.example:6789/?x=1").contains("query"));
         assert!(bad("ftp://nzb.example:6789").contains("http"));
     }
 
