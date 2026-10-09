@@ -575,7 +575,9 @@ pub const INT_KEYS: &[&str] = &[
 ];
 
 /// `str` options whose v0.8.3 default is `None`: `process_kwargs` stores an
-/// empty value for them as `None`.
+/// empty value for them as `None`. The keys a write may clear are checked
+/// against it.
+#[cfg(test)]
 pub const NONE_DEFAULT_KEYS: &[&str] = &[
     "api_key",
     "auto_snatch_script",

@@ -10,7 +10,7 @@ use plugin_toolkit::prelude::*;
 use plugin_toolkit::scrub;
 
 use crate::api::{ConfigIni, Mylar};
-use crate::definitions::{BOOL_KEYS, CONFIG_KEYS, INT_KEYS, NONE_DEFAULT_KEYS};
+use crate::definitions::{BOOL_KEYS, CONFIG_KEYS, INT_KEYS};
 
 /// `checked_configs` in Mylar's `configUpdate` (`mylar/webserve.py`): the form's
 /// checkboxes, which it sets False whenever they are not posted.
@@ -464,6 +464,12 @@ pub fn form(
     Ok(fields)
 }
 
+/// Keys an empty target may clear. Each defaults to None, which is what makes
+/// `process_kwargs` store an empty value as unset; others defaulting to None
+/// (`sab_host`, `nzbget_host`, `blackhole_dir`, …) make `configure()` switch
+/// the downloader in memory only, which verification cannot see.
+const CLEARABLE: &[&str] = &["nzbget_sub", "rtorrent_rpc_url"];
+
 /// Refuse a change `process_kwargs` would not store as given.
 fn check_target(c: &SettingChange) -> Result<()> {
     let key = c.key.as_str();
@@ -474,13 +480,15 @@ fn check_target(c: &SettingChange) -> Result<()> {
         bail!("{key} is not a mylar3 v0.8.3 setting");
     }
     let t = c.target.as_str();
-    // process_kwargs swaps an empty or `None` value for the default, which
-    // clears only a key whose default is None.
+    // process_kwargs swaps an empty or `None` value for the default.
     if t == "None" {
         bail!("{key}: give an empty value to clear a setting");
     }
-    if t.is_empty() && NONE_DEFAULT_KEYS.binary_search(&key).is_err() {
-        bail!("{key}: clearing is supported only for settings that default to None");
+    if t.is_empty() && !CLEARABLE.contains(&key) {
+        bail!(
+            "{key}: clearing is supported only for [{}]",
+            CLEARABLE.join(", ")
+        );
     }
     if BOOL_KEYS.binary_search(&key).is_ok() && bool_word(t).is_none() {
         bail!("{key} is a boolean; give true/false, 1/0 or on/off");
@@ -1172,8 +1180,22 @@ mod tests {
         };
         assert!(refuse("extra_newznabs", "x").contains("indexer rows"));
         assert!(refuse("nzbsu_apikey", "x").contains("not a mylar3 v0.8.3 setting"));
-        assert!(refuse("sab_priority", "").contains("default to None"));
-        assert!(refuse("usenet_retention", "").contains("default to None"));
+        for key in [
+            "sab_priority",
+            "usenet_retention",
+            "sab_host",
+            "blackhole_dir",
+        ] {
+            assert!(
+                refuse(key, "").contains("clearing is supported only"),
+                "{key}"
+            );
+        }
+        assert!(CLEARABLE
+            .iter()
+            .all(|k| crate::definitions::NONE_DEFAULT_KEYS
+                .binary_search(k)
+                .is_ok()));
         assert!(refuse("nzbget_sub", "None").contains("empty value"));
         assert!(form(&i, &[change("nzbget_sub", "")], &p).is_ok());
         assert!(refuse("sab_to_mylar", "yes").contains("boolean"));
