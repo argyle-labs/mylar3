@@ -123,8 +123,9 @@ pub async fn search(name: &str, m: &Mylar, query: &str) -> Result<SearchReport> 
     })
 }
 
-/// Accepts a bare ComicVine id (`12345`), the volume form (`4050-12345`), or a full
-/// ComicVine volume URL (`https://comicvine.gamespot.com/invincible/4050-17993/`).
+/// Accepts a bare ComicVine id (`12345`), the volume form (`4050-12345`), or a ComicVine
+/// volume URL (`https://comicvine.gamespot.com/invincible/4050-17993/`); the scheme is
+/// case-insensitive and optional for the `comicvine.gamespot.com` host.
 pub fn comic_ids(ids: &[String]) -> Result<Vec<String>> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
@@ -150,7 +151,15 @@ pub fn comic_ids(ids: &[String]) -> Result<Vec<String>> {
 }
 
 fn is_url(s: &str) -> bool {
-    s.starts_with("http://") || s.starts_with("https://")
+    let lower = s.to_ascii_lowercase();
+    let host = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"));
+    if host.is_some() {
+        return true;
+    }
+    let host = lower.strip_prefix("www.").unwrap_or(&lower);
+    host.starts_with("comicvine.gamespot.com/") || host == "comicvine.gamespot.com"
 }
 
 fn split_all(ids: &[String]) -> Result<Vec<&str>> {
@@ -686,6 +695,27 @@ mod tests {
         assert!(
             comic_ids(&["https://comicvine.gamespot.com/mark-grayson/4005-11/".into()]).is_err()
         );
+    }
+
+    #[test]
+    fn ids_accept_any_case_and_schemeless_urls() {
+        let ids = comic_ids(&[
+            "HTTPS://comicvine.gamespot.com/x/4050-1/".into(),
+            "comicvine.gamespot.com/x/4050-2/".into(),
+            "WWW.ComicVine.gamespot.com/x/4050-3".into(),
+        ])
+        .unwrap();
+        assert_eq!(ids, vec!["1", "2", "3"]);
+        let ids = comic_ids(&[
+            "comicvine.gamespot.com/x/4050-4/?a=1,b,www.comicvine.gamespot.com/y/4050-5/".into(),
+        ])
+        .unwrap();
+        assert_eq!(ids, vec!["4", "5"]);
+        assert!(comic_ids(&["comicvine.gamespot.com/x/4050-1/?ref=a,2".into()]).is_err());
+        let err = comic_ids(&["comicvine.gamespot.com/x/4000-5/".into()])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("volume (4050-) URL or id"), "{err}");
     }
 
     #[test]
