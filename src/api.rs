@@ -954,6 +954,34 @@ mod tests {
     }
 
     #[test]
+    fn find_comic_sends_its_timeout_to_the_host() {
+        crate::mock::run(async {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/api"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+                .mount(&server)
+                .await;
+            let m = client(&server);
+            m.find_comic("Saga").await.unwrap();
+            m.index().await.unwrap();
+            let reqs = server.received_requests().await.unwrap();
+            let timeout = |cmd: &str| {
+                reqs.iter()
+                    .find(|r| r.url.query_pairs().any(|(k, v)| k == "cmd" && v == cmd))
+                    .unwrap()
+                    .timeout_ms
+            };
+            assert_eq!(
+                timeout("findComic"),
+                Some(FIND_COMIC_TIMEOUT.as_millis() as u64)
+            );
+            assert_eq!(FIND_COMIC_TIMEOUT.as_millis(), 180_000);
+            assert_eq!(timeout("getIndex"), None);
+        })
+    }
+
+    #[test]
     fn find_comic_http_status_has_no_busy_hint() {
         crate::mock::run(async {
             let err =

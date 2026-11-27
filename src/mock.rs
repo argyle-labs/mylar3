@@ -44,6 +44,7 @@ fn dispatch(req: HttpRequest) -> Result<HttpResponse, String> {
         url,
         headers: req.headers,
         body: req.body,
+        timeout_ms: req.timeout_ms,
     };
     let mut state = server.borrow_mut();
     let hit = state
@@ -82,6 +83,7 @@ pub struct Request {
     pub url: Url,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    pub timeout_ms: Option<u64>,
 }
 
 pub struct MockServer(Rc<RefCell<State>>);
