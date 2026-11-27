@@ -500,7 +500,7 @@ pub struct SeriesWantArgs {
     #[arg(long, default_value_t = default_want_limit())]
     #[serde(default = "default_want_limit")]
     pub limit: usize,
-    /// Milliseconds to wait between searches.
+    /// Milliseconds to wait between searches (minimum 500).
     #[arg(long, default_value_t = default_want_pace_ms())]
     #[serde(default = "default_want_pace_ms")]
     pub pace_ms: u64,
@@ -512,6 +512,13 @@ fn default_want_limit() -> usize {
 
 fn default_want_pace_ms() -> u64 {
     2000
+}
+
+// Unpaced runs flood the indexers into 429s.
+const MIN_WANT_PACE_MS: u64 = 500;
+
+fn want_pace(pace_ms: u64) -> std::time::Duration {
+    std::time::Duration::from_millis(pace_ms.max(MIN_WANT_PACE_MS))
 }
 
 /// Mark every issue of a series (or all series) not Downloaded/Archived/Snatched/Ignored Wanted and request a search for each.
@@ -537,7 +544,7 @@ async fn mylar3_series_want(args: SeriesWantArgs, ctx: &ToolCtx) -> Result<WantR
             ignored: args.include_ignored,
         },
         args.limit,
-        std::time::Duration::from_millis(args.pace_ms),
+        want_pace(args.pace_ms),
         !ctx.dry_run(),
     )
     .await
@@ -795,6 +802,19 @@ mod tests {
                 .to_string();
             assert!(err.starts_with("mylar3.issue.fail"), "{err}");
         }
+    }
+
+    #[test]
+    fn want_pace_clamps_to_minimum() {
+        assert_eq!(
+            want_pace(0),
+            std::time::Duration::from_millis(MIN_WANT_PACE_MS)
+        );
+        assert_eq!(
+            want_pace(499),
+            std::time::Duration::from_millis(MIN_WANT_PACE_MS)
+        );
+        assert_eq!(want_pace(2000), std::time::Duration::from_millis(2000));
     }
 
     #[tokio::test]
