@@ -43,8 +43,8 @@ pub struct QueuedIssue {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AddRow {
     pub comic_id: String,
-    /// Already on the watchlist, so not added again.
-    pub skipped: bool,
+    /// Already on the watchlist, so not added again; `want` still queues its unowned issues.
+    pub already_listed: bool,
     pub added: bool,
     pub series: Option<String>,
     pub issues: Vec<QueuedIssue>,
@@ -58,7 +58,7 @@ pub struct AddReport {
     pub dry_run: bool,
     pub want: bool,
     pub added: usize,
-    pub skipped: usize,
+    pub already_listed: usize,
     pub queued: usize,
     pub failed: usize,
     pub series: Vec<AddRow>,
@@ -180,14 +180,14 @@ async fn want_issues(m: &Mylar, comic_id: &str, poll: Poll, row: &mut AddRow) ->
     if loaded > 0 && (short || !settled) {
         let of = expected.map_or_else(|| "an unknown number of".into(), |t| t.to_string());
         bail!(
-            "incomplete: {loaded} of {of} issues loaded; queue the rest with mylar3.issue.queue \
-             once its ComicVine refresh finishes"
+            "incomplete: {loaded} of {of} issues loaded; once its ComicVine refresh finishes, \
+             re-run mylar3.series.add with the same id to queue the rest"
         );
     }
-    if row.issues.is_empty() {
+    if loaded == 0 {
         bail!(
-            "added, but Mylar lists no issues to want yet; queue them with mylar3.issue.queue once \
-             its ComicVine refresh finishes"
+            "Mylar lists no issues to want yet; once its ComicVine refresh finishes, re-run \
+             mylar3.series.add with the same id to queue them"
         );
     }
     Ok(())
@@ -206,25 +206,25 @@ pub async fn add(
     let mut rows = Vec::new();
     for id in ids {
         let mut row = AddRow {
-            skipped: on_list.contains(&id),
+            already_listed: on_list.contains(&id),
             comic_id: id,
             added: false,
             series: None,
             issues: Vec::new(),
             error: None,
         };
-        if !row.skipped && execute {
-            match m.add_comic(&row.comic_id).await {
-                Ok(()) => {
-                    row.added = true;
-                    if want {
-                        let id = row.comic_id.clone();
-                        if let Err(e) = want_issues(m, &id, poll, &mut row).await {
-                            row.error = Some(format!("{e:#}"));
-                        }
-                    }
+        if execute {
+            if !row.already_listed {
+                match m.add_comic(&row.comic_id).await {
+                    Ok(()) => row.added = true,
+                    Err(e) => row.error = Some(format!("{e:#}")),
                 }
-                Err(e) => row.error = Some(format!("{e:#}")),
+            }
+            if want && row.error.is_none() {
+                let id = row.comic_id.clone();
+                if let Err(e) = want_issues(m, &id, poll, &mut row).await {
+                    row.error = Some(format!("{e:#}"));
+                }
             }
         }
         rows.push(row);
@@ -239,7 +239,7 @@ pub fn build(name: &str, series: Vec<AddRow>, want: bool, execute: bool) -> AddR
         dry_run: !execute,
         want,
         added: series.iter().filter(|s| s.added).count(),
-        skipped: series.iter().filter(|s| s.skipped).count(),
+        already_listed: series.iter().filter(|s| s.already_listed).count(),
         queued: issues().filter(|i| i.search_requested).count(),
         failed: series.iter().filter(|s| s.error.is_some()).count()
             + issues().filter(|i| i.error.is_some()).count(),
@@ -358,6 +358,13 @@ mod tests {
             reply(
                 &server,
                 "getComic",
+                Some("1"),
+                ok(json!({"issues": [{"id": "10", "number": "1", "status": "Downloaded"}]})),
+            )
+            .await;
+            reply(
+                &server,
+                "getComic",
                 Some("2"),
                 ok(json!({
                     "comic": [{"id": "2", "name": "Invincible"}],
@@ -393,8 +400,11 @@ mod tests {
             )
             .await
             .unwrap();
-            assert_eq!((r.added, r.skipped, r.queued, r.failed), (1, 1, 1, 1));
-            assert!(r.series[0].skipped && !r.series[0].added);
+            assert_eq!(
+                (r.added, r.already_listed, r.queued, r.failed),
+                (1, 1, 1, 1)
+            );
+            assert!(r.series[0].already_listed && !r.series[0].added);
             let s = &r.series[1];
             assert_eq!(s.series.as_deref(), Some("Invincible"));
             let ids: Vec<&str> = s.issues.iter().map(|i| i.issue_id.as_str()).collect();
@@ -432,7 +442,46 @@ mod tests {
                 .unwrap();
             assert_eq!((r.added, r.failed), (1, 1));
             let err = r.series[0].error.as_deref().unwrap();
-            assert!(err.contains("mylar3.issue.queue"), "{err}");
+            assert!(err.contains("re-run mylar3.series.add"), "{err}");
+        })
+    }
+
+    #[test]
+    fn add_rerun_wants_unowned_issues_of_a_listed_series() {
+        crate::mock::run(async {
+            let server = MockServer::start().await;
+            reply(&server, "getIndex", None, ok(json!([{"id": "2"}]))).await;
+            reply(&server, "getComic", None, issues(3, Some(3))).await;
+            reply(
+                &server,
+                "queueIssue",
+                None,
+                ResponseTemplate::new(200).set_body_string("OK"),
+            )
+            .await;
+            let r = add("m", &client(&server), &["2".into()], true, true, FAST)
+                .await
+                .unwrap();
+            assert_eq!(
+                (r.added, r.already_listed, r.queued, r.failed),
+                (0, 1, 3, 0)
+            );
+            let sent = cmds(&server.received_requests().await.unwrap());
+            assert!(!sent.iter().any(|c| c == "addComic"), "{sent:?}");
+        })
+    }
+
+    #[test]
+    fn add_without_want_sends_nothing_for_a_listed_series() {
+        crate::mock::run(async {
+            let server = MockServer::start().await;
+            reply(&server, "getIndex", None, ok(json!([{"id": "2"}]))).await;
+            let r = add("m", &client(&server), &["2".into()], false, true, FAST)
+                .await
+                .unwrap();
+            assert_eq!((r.added, r.already_listed, r.queued), (0, 1, 0));
+            let sent = cmds(&server.received_requests().await.unwrap());
+            assert_eq!(sent, vec!["getIndex"]);
         })
     }
 
@@ -565,7 +614,7 @@ mod tests {
             .await
             .unwrap();
             assert!(r.dry_run);
-            assert_eq!((r.added, r.skipped), (0, 1));
+            assert_eq!((r.added, r.already_listed), (0, 1));
             let sent = cmds(&server.received_requests().await.unwrap());
             assert_eq!(sent, vec!["getIndex"]);
         })
