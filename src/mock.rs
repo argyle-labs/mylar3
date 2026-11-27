@@ -11,7 +11,9 @@ thread_local! {
 }
 
 pub fn run<T>(fut: impl Future<Output = T>) -> T {
-    with_runtime(tokio::runtime::Builder::new_current_thread(), fut)
+    let mut b = tokio::runtime::Builder::new_current_thread();
+    b.enable_time();
+    with_runtime(b, fut)
 }
 
 pub fn run_paused<T>(fut: impl Future<Output = T>) -> T {
@@ -48,6 +50,7 @@ fn dispatch(req: HttpRequest) -> Result<HttpResponse, String> {
         url,
         headers: req.headers,
         body: req.body,
+        timeout_ms: req.timeout_ms,
     };
     let mut state = server.borrow_mut();
     let hit = state
@@ -86,6 +89,7 @@ pub struct Request {
     pub url: Url,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    pub timeout_ms: Option<u64>,
 }
 
 pub struct MockServer(Rc<RefCell<State>>);

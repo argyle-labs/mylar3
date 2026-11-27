@@ -88,6 +88,8 @@ orca mylar3.snatched.reconcile --name comics
 orca mylar3.snatched.resolve --name comics
 orca mylar3.backlog.process --name comics --folder /downloads/completed/comics
 orca mylar3.wanted.list --name comics
+orca mylar3.series.search --name comics --query "Secret Wars"
+orca mylar3.series.add --name comics --id 84935 --id 4050-17993 --dry-run
 orca mylar3.series.audit --name comics
 orca mylar3.series.want --name comics --series Saga --dry-run
 orca mylar3.issue.queue --name comics --series Saga --issue-number 12

@@ -5,11 +5,8 @@ use plugin_toolkit::prelude::*;
 use plugin_toolkit::reactor;
 
 use crate::api::{IssueState, Mylar, Series};
-use crate::issues;
+use crate::issues::{self, Include, IGNORED, SNATCHED};
 
-const HAVE: &[&str] = &["Downloaded", "Archived"];
-const SNATCHED: &str = "Snatched";
-const IGNORED: &str = "Ignored";
 const READ_CONCURRENCY: usize = 4;
 const MAX_GAP_RANGES: usize = 50;
 const SPARSE_SLACK: i64 = 10;
@@ -240,23 +237,8 @@ fn status_of(i: &IssueState) -> String {
         .to_string()
 }
 
-fn have(i: &IssueState) -> bool {
-    HAVE.contains(&status_of(i).as_str())
-}
-
-/// Which non-missing statuses `want` also re-queues.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Include {
-    pub snatched: bool,
-    pub ignored: bool,
-}
-
 fn wantable(i: &IssueState, include: Include) -> bool {
-    match status_of(i).as_str() {
-        SNATCHED => include.snatched,
-        IGNORED => include.ignored,
-        _ => !have(i),
-    }
+    issues::wantable(i.status.as_deref(), include)
 }
 
 fn row(i: &IssueState) -> MissingIssue {

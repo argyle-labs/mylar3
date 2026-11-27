@@ -342,7 +342,7 @@ fn summarize(a: &AuditReport, findings: &mut Vec<String>, notes: &mut Vec<String
     if summary.gap_series > 0 {
         notes.push(format!(
             "{} series have {} numbering gaps with no issue row to queue; \
-             re-adding or searching the series in Mylar, or refreshing its metadata, fills them",
+             mylar3.series.search and mylar3.series.add, or a metadata refresh in Mylar, fill them",
             summary.gap_series, summary.gaps,
         ));
     }

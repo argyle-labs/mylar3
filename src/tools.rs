@@ -1,14 +1,16 @@
 use plugin_toolkit::prelude::*;
+use plugin_toolkit::time;
 
 use crate::acquisition::{ClientProvider, ResolvedDownloadClient};
 use crate::api::Mylar;
 use crate::execute;
-use crate::issues::{self, FailReport, QueueReport, WantedReport};
+use crate::issues::{self, FailReport, Include, QueueReport, WantedReport};
 use crate::logs::{self, LogsReport};
 use crate::reconcile::{self, ReconcileReport, ResolveReport};
 use crate::remediate::{self, BacklogProcess, ConfigureReport};
-use crate::series::{self, AuditReport, Include, WantReport};
+use crate::series::{self, AuditReport, WantReport};
 use crate::status::{self, StatusReport};
+use crate::watchlist::{self, AddReport, SearchReport};
 
 #[endpoint_resource(plugin = "mylar3")]
 pub struct Mylar3Endpoint {
@@ -510,6 +512,73 @@ pub struct SeriesWantArgs {
     pub pace_ms: u64,
 }
 
+#[orca_struct(args)]
+pub struct SeriesSearchArgs {
+    /// Registered mylar3 endpoint name.
+    #[arg(long)]
+    pub name: String,
+    /// Series name to look up on ComicVine.
+    #[arg(long)]
+    pub query: String,
+}
+
+/// Search ComicVine through Mylar for series to add, with each candidate's ComicVine id.
+#[orca_tool(domain = "mylar3", verb = "series.search", role = "read")]
+async fn mylar3_series_search(args: SeriesSearchArgs, _ctx: &ToolCtx) -> Result<SearchReport> {
+    let m = connect(&args.name).await?;
+    watchlist::search(&args.name, &m, &args.query).await
+}
+
+#[orca_struct(args)]
+pub struct SeriesAddArgs {
+    /// Registered mylar3 endpoint name.
+    #[arg(long)]
+    pub name: String,
+    /// ComicVine volume ids (`12345`, `4050-12345`, or a ComicVine volume URL, scheme optional), repeated or comma-separated.
+    #[arg(long = "id", required = true, num_args = 1..)]
+    pub ids: Vec<String>,
+    /// Queue each added series' Wanted, Skipped and Failed issues for search (Snatched and Ignored only with `--include-snatched`/`--include-ignored`), capped by `--limit` and paced by `--pace-ms`.
+    #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+    #[serde(default = "default_true")]
+    pub want: bool,
+    /// Issues to queue this run across all ids, each one an indexer search; rerun to queue the `remaining`.
+    #[arg(long, default_value_t = default_want_limit())]
+    #[serde(default = "default_want_limit")]
+    pub limit: usize,
+    /// Milliseconds to wait between searches (minimum 500).
+    #[arg(long, default_value_t = default_want_pace_ms())]
+    #[serde(default = "default_want_pace_ms")]
+    pub pace_ms: u64,
+    /// Also re-queue Snatched issues, which may still be downloading.
+    #[arg(long)]
+    #[serde(default)]
+    pub include_snatched: bool,
+    /// Also re-queue issues marked Ignored.
+    #[arg(long)]
+    #[serde(default)]
+    pub include_ignored: bool,
+    /// New (not yet listed) series to add this run; extra new ids are reported `pending` for a re-run.
+    #[arg(long, default_value_t = default_max_new())]
+    #[serde(default = "default_max_new")]
+    pub max_new: usize,
+    /// Seconds this run may spend waiting on imports and searches (default 1200, at most 3000); ids left when it is reached are reported `pending`.
+    #[arg(long, default_value_t = watchlist::DEFAULT_DEADLINE_SECS)]
+    #[serde(default = "default_deadline_secs")]
+    pub deadline_secs: u64,
+}
+
+fn default_max_new() -> usize {
+    5
+}
+
+fn default_deadline_secs() -> u64 {
+    watchlist::DEFAULT_DEADLINE_SECS
+}
+
+fn default_true() -> bool {
+    true
+}
+
 fn default_want_limit() -> usize {
     50
 }
@@ -523,6 +592,35 @@ const MIN_WANT_PACE_MS: u64 = 500;
 
 fn want_pace(pace_ms: u64) -> std::time::Duration {
     std::time::Duration::from_millis(pace_ms.max(MIN_WANT_PACE_MS))
+}
+
+/// Add series to Mylar's watchlist by ComicVine id, skipping ones already on it, then want their issues; series loaded below ComicVine's issue count report a `shortfall`, series errors and refused issues are counted apart, and work cut off by `max_new`, the search limit or the run deadline is reported `pending` for a re-run.
+#[orca_tool(
+    domain = "mylar3",
+    verb = "series.add",
+    role = "admin",
+    execute_gated = false,
+    dry_run_aware = true
+)]
+async fn mylar3_series_add(args: SeriesAddArgs, ctx: &ToolCtx) -> Result<AddReport> {
+    execute::require_admin("mylar3.series.add", ctx)?;
+    let m = connect(&args.name).await?;
+    watchlist::add(
+        &args.name,
+        &m,
+        &args.ids,
+        args.want,
+        !ctx.dry_run(),
+        watchlist::IMPORT_POLL,
+        watchlist::Budget::new(args.limit, want_pace(args.pace_ms)),
+        Include {
+            snatched: args.include_snatched,
+            ignored: args.include_ignored,
+        },
+        args.max_new,
+        &time::Deadline::after(watchlist::run_deadline(args.deadline_secs)),
+    )
+    .await
 }
 
 /// Mark the issues and annuals of a series (or all series) not Downloaded/Archived/Snatched/Ignored Wanted and request a search for each; a `from`/`to` range selects issues only and leaves annuals out, counted in `annuals_excluded`.
@@ -601,6 +699,7 @@ mod tests {
             "mylar3.snatched.resolve",
             "mylar3.configure",
             "mylar3.backlog.process",
+            "mylar3.series.add",
             "mylar3.series.want",
         ] {
             assert!(aware.contains(&n), "{n}");
@@ -819,6 +918,33 @@ mod tests {
             std::time::Duration::from_millis(MIN_WANT_PACE_MS)
         );
         assert_eq!(want_pace(2000), std::time::Duration::from_millis(2000));
+    }
+
+    #[tokio::test]
+    async fn series_add_requires_admin_with_and_without_dry_run() {
+        for (role, dry_run) in [
+            (Some("user"), false),
+            (Some("user"), true),
+            (None, false),
+            (None, true),
+        ] {
+            let args = SeriesAddArgs {
+                name: "m".into(),
+                ids: vec!["1".into()],
+                want: true,
+                limit: 50,
+                pace_ms: 0,
+                include_snatched: false,
+                include_ignored: false,
+                max_new: 5,
+                deadline_secs: 60,
+            };
+            let err = mylar3_series_add(args, &dry_ctx(role, dry_run))
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.starts_with("mylar3.series.add"), "{err}");
+        }
     }
 
     #[tokio::test]

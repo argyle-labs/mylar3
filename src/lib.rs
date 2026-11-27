@@ -14,6 +14,7 @@ pub mod secret;
 pub mod series;
 pub mod status;
 pub mod tools;
+pub mod watchlist;
 
 #[cfg(test)]
 mod mock;
