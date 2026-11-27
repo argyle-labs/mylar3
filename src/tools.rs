@@ -8,6 +8,7 @@ use crate::issues::{self, FailReport, Include, QueueReport, WantedReport};
 use crate::logs::{self, LogsReport};
 use crate::reconcile::{self, ReconcileReport, ResolveReport};
 use crate::remediate::{self, BacklogProcess, ConfigureReport};
+use crate::series::{self, AuditReport, WantReport};
 use crate::status::{self, StatusReport};
 use crate::watchlist::{self, AddReport, SearchReport};
 
@@ -48,6 +49,10 @@ pub struct StatusArgs {
     #[arg(long, default_value_t = DEFAULT_STUCK_HOURS)]
     #[serde(default = "default_stuck_hours")]
     pub stuck_hours: u32,
+    /// Also audit every watchlist series (one getComic each) for wantable issues and gaps.
+    #[arg(long)]
+    #[serde(default)]
+    pub deep: bool,
 }
 
 fn default_stuck_hours() -> u32 {
@@ -58,7 +63,7 @@ fn default_stuck_hours() -> u32 {
 #[orca_tool(domain = "mylar3", verb = "status", role = "read")]
 async fn mylar3_status(args: StatusArgs, _ctx: &ToolCtx) -> Result<StatusReport> {
     let m = connect(&args.name).await?;
-    status::status(&args.name, &m, args.stuck_hours).await
+    status::status(&args.name, &m, args.stuck_hours, args.deep).await
 }
 
 #[orca_struct(args)]
@@ -451,6 +456,63 @@ async fn mylar3_wanted_list(args: WantedArgs, _ctx: &ToolCtx) -> Result<WantedRe
 }
 
 #[orca_struct(args)]
+pub struct AuditArgs {
+    /// Registered mylar3 endpoint name.
+    #[arg(long)]
+    pub name: String,
+    /// Watchlist series name (exact, case-insensitive) or ComicID; omitted, every series.
+    #[arg(long)]
+    #[serde(default)]
+    pub series: Option<String>,
+}
+
+/// Report each watchlist series' missing issues (not Downloaded/Archived/Snatched/Ignored), Snatched in-flight and Ignored issues apart, and gaps in its issue numbering; its annuals get the same treatment in a separate section, without gaps.
+#[orca_tool(domain = "mylar3", verb = "series.audit", role = "read")]
+async fn mylar3_series_audit(args: AuditArgs, _ctx: &ToolCtx) -> Result<AuditReport> {
+    let m = connect(&args.name).await?;
+    series::audit(&args.name, &m, args.series.as_deref()).await
+}
+
+#[orca_struct(args)]
+pub struct SeriesWantArgs {
+    /// Registered mylar3 endpoint name.
+    #[arg(long)]
+    pub name: String,
+    /// Watchlist series name (exact, case-insensitive) or ComicID; or give `all`.
+    #[arg(long)]
+    #[serde(default)]
+    pub series: Option<String>,
+    /// Every watchlist series.
+    #[arg(long)]
+    #[serde(default)]
+    pub all: bool,
+    /// Lowest issue number to queue, inclusive; any range leaves annuals out.
+    #[arg(long)]
+    #[serde(default)]
+    pub from: Option<String>,
+    /// Highest issue number to queue, inclusive.
+    #[arg(long)]
+    #[serde(default)]
+    pub to: Option<String>,
+    /// Also re-queue Snatched issues and annuals, which may still be downloading.
+    #[arg(long)]
+    #[serde(default)]
+    pub include_snatched: bool,
+    /// Also re-queue issues and annuals marked Ignored.
+    #[arg(long)]
+    #[serde(default)]
+    pub include_ignored: bool,
+    /// Issues and annuals to queue this run, each one an indexer search; rerun to queue the `remaining`.
+    #[arg(long, default_value_t = default_want_limit())]
+    #[serde(default = "default_want_limit")]
+    pub limit: usize,
+    /// Milliseconds to wait between searches (minimum 500).
+    #[arg(long, default_value_t = default_want_pace_ms())]
+    #[serde(default = "default_want_pace_ms")]
+    pub pace_ms: u64,
+}
+
+#[orca_struct(args)]
 pub struct SeriesSearchArgs {
     /// Registered mylar3 endpoint name.
     #[arg(long)]
@@ -561,6 +623,35 @@ async fn mylar3_series_add(args: SeriesAddArgs, ctx: &ToolCtx) -> Result<AddRepo
     .await
 }
 
+/// Mark the issues and annuals of a series (or all series) not Downloaded/Archived/Snatched/Ignored Wanted and request a search for each; a `from`/`to` range selects issues only and leaves annuals out, counted in `annuals_excluded`.
+#[orca_tool(
+    domain = "mylar3",
+    verb = "series.want",
+    role = "admin",
+    execute_gated = false,
+    dry_run_aware = true
+)]
+async fn mylar3_series_want(args: SeriesWantArgs, ctx: &ToolCtx) -> Result<WantReport> {
+    execute::require_admin("mylar3.series.want", ctx)?;
+    let m = connect(&args.name).await?;
+    series::want(
+        &args.name,
+        &m,
+        args.series.as_deref(),
+        args.all,
+        args.from.as_deref(),
+        args.to.as_deref(),
+        Include {
+            snatched: args.include_snatched,
+            ignored: args.include_ignored,
+        },
+        args.limit,
+        want_pace(args.pace_ms),
+        !ctx.dry_run(),
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -609,6 +700,7 @@ mod tests {
             "mylar3.configure",
             "mylar3.backlog.process",
             "mylar3.series.add",
+            "mylar3.series.want",
         ] {
             assert!(aware.contains(&n), "{n}");
         }
@@ -852,6 +944,33 @@ mod tests {
                 .unwrap_err()
                 .to_string();
             assert!(err.starts_with("mylar3.series.add"), "{err}");
+        }
+    }
+
+    #[tokio::test]
+    async fn series_want_requires_admin_with_and_without_dry_run() {
+        for (role, dry_run) in [
+            (Some("user"), false),
+            (Some("user"), true),
+            (None, false),
+            (None, true),
+        ] {
+            let args = SeriesWantArgs {
+                name: "m".into(),
+                series: None,
+                all: true,
+                from: None,
+                to: None,
+                include_snatched: false,
+                include_ignored: false,
+                limit: 50,
+                pace_ms: 0,
+            };
+            let err = mylar3_series_want(args, &dry_ctx(role, dry_run))
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.starts_with("mylar3.series.want"), "{err}");
         }
     }
 }

@@ -236,7 +236,7 @@ pub const IMPORT_POLL: Poll = Poll {
 };
 
 fn total(comic: &ComicIssues) -> Option<usize> {
-    text(&comic.comic.first()?.total_issues)?.parse().ok()
+    comic.comic.first()?.total_issues
 }
 
 /// Default overall `series.add` run time; orca kills an invoke at `ORCA_PLUGIN_MAX_INVOKE_SECS` (3600s by default) and the report is lost.

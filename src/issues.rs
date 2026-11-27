@@ -6,8 +6,8 @@ pub const DEFAULT_LIMIT: usize = 200;
 pub const MAX_LIMIT: usize = 1000;
 
 const HAVE: &[&str] = &["Downloaded", "Archived"];
-const SNATCHED: &str = "Snatched";
-const IGNORED: &str = "Ignored";
+pub const SNATCHED: &str = "Snatched";
+pub const IGNORED: &str = "Ignored";
 
 /// Which non-missing statuses a want run also re-queues.
 #[derive(Debug, Clone, Copy, Default)]
