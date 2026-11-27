@@ -95,6 +95,15 @@ pub struct AuditReport {
 
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnrangedIssue {
+    pub comic_id: String,
+    pub series: Option<String>,
+    pub issue_number: Option<String>,
+    pub status: String,
+}
+
+#[orca_struct]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WantRow {
     pub comic_id: String,
     pub series: Option<String>,
@@ -120,6 +129,8 @@ pub struct WantReport {
     /// Wantable issues left for a later run.
     pub remaining: usize,
     pub issues: Vec<WantRow>,
+    /// Wantable issues whose number a `from`/`to` range cannot place; not queued.
+    pub unranged: Vec<UnrangedIssue>,
     /// Series whose issues could not be read.
     pub errors: Vec<SeriesError>,
 }
@@ -341,13 +352,26 @@ pub fn build_audit(name: &str, series: Vec<SeriesAudit>, errors: Vec<SeriesError
     }
 }
 
+// Plain decimals only: f64 parsing also takes "nan", "inf" and "1e3".
+fn decimal(s: &str) -> Option<f64> {
+    let digits = |d: &str| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit());
+    let ok = match s.strip_prefix('-').unwrap_or(s).split_once('.') {
+        Some((whole, frac)) => digits(whole) && digits(frac),
+        None => digits(s.strip_prefix('-').unwrap_or(s)),
+    };
+    ok.then(|| s.parse().ok()).flatten()
+}
+
+fn issue_number(i: &IssueState) -> Option<f64> {
+    match i.number.as_deref()?.trim() {
+        "½" | "1/2" => Some(0.5),
+        n => decimal(n),
+    }
+}
+
 fn parse_bound(v: Option<&str>, what: &str) -> Result<Option<f64>> {
-    v.map(|s| {
-        s.trim()
-            .parse::<f64>()
-            .map_err(|_| anyhow!("{what} '{s}' is not an issue number"))
-    })
-    .transpose()
+    v.map(|s| decimal(s.trim()).ok_or_else(|| anyhow!("{what} '{s}' is not an issue number")))
+        .transpose()
 }
 
 pub fn pick(
@@ -363,15 +387,23 @@ pub fn pick(
             if from.is_none() && to.is_none() {
                 return true;
             }
-            let Some(n) = i
-                .number
-                .as_deref()
-                .and_then(|n| n.trim().parse::<f64>().ok())
-            else {
+            let Some(n) = issue_number(i) else {
                 return false;
             };
             from.is_none_or(|f| n >= f) && to.is_none_or(|t| n <= t)
         })
+}
+
+pub fn unranged(
+    issues: &[IssueState],
+    from: Option<f64>,
+    to: Option<f64>,
+    include: Include,
+) -> impl Iterator<Item = &IssueState> {
+    let ranged = from.is_some() || to.is_some();
+    issues
+        .iter()
+        .filter(move |i| ranged && wantable(i, include) && issue_number(i).is_none())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -405,6 +437,18 @@ pub async fn want(
         .flat_map(|((comic_id, series, _), issues)| {
             pick(issues, from, to, include)
                 .filter_map(move |i| Some((comic_id, series, i, i.id.clone()?)))
+        })
+        .collect();
+    let unranged = read
+        .comics
+        .iter()
+        .flat_map(|((comic_id, series, _), issues)| {
+            unranged(issues, from, to, include).map(move |i| UnrangedIssue {
+                comic_id: comic_id.clone(),
+                series: series.clone(),
+                issue_number: i.number.clone(),
+                status: status_of(i),
+            })
         })
         .collect();
     let wantable = picked.len();
@@ -442,6 +486,7 @@ pub async fn want(
         selected: rows.len(),
         remaining: wantable - rows.len(),
         issues: rows,
+        unranged,
         errors: read.errors,
     })
 }
@@ -816,6 +861,42 @@ mod tests {
             assert_eq!(r.issues[0].issue_id, "4");
             assert!(queued(&server).await.is_empty());
         })
+    }
+
+    #[test]
+    fn bounds_reject_non_finite_and_exponent_notation() {
+        for b in ["nan", "inf", "-inf", "1e3", "1.", ".5", "", "x"] {
+            let err = parse_bound(Some(b), "from").unwrap_err().to_string();
+            assert!(err.contains("not an issue number"), "{b}: {err}");
+        }
+        assert_eq!(parse_bound(Some("605.1"), "to").unwrap(), Some(605.1));
+        assert_eq!(parse_bound(Some(" 0 "), "from").unwrap(), Some(0.0));
+        assert_eq!(parse_bound(None, "from").unwrap(), None);
+    }
+
+    #[test]
+    fn range_places_fractions_and_lists_unparseable_numbers() {
+        let issues = vec![
+            issue("a", "0", "Skipped"),
+            issue("b", "½", "Skipped"),
+            issue("c", "1/2", "Wanted"),
+            issue("d", "605.1", "Skipped"),
+            issue("e", "AU", "Skipped"),
+            issue("f", "1.MU", "Downloaded"),
+        ];
+        let ids = |from, to| -> Vec<&str> {
+            pick(&issues, from, to, Include::default())
+                .map(|i| i.id.as_deref().unwrap())
+                .collect()
+        };
+        assert_eq!(ids(Some(0.0), Some(1.0)), ["a", "b", "c"]);
+        assert_eq!(ids(Some(605.0), Some(606.0)), ["d"]);
+        assert_eq!(ids(Some(0.0), None), ["a", "b", "c", "d"]);
+        let un: Vec<_> = unranged(&issues, Some(0.0), None, Include::default())
+            .map(|i| i.number.as_deref().unwrap())
+            .collect();
+        assert_eq!(un, ["AU"]);
+        assert_eq!(unranged(&issues, None, None, Include::default()).count(), 0);
     }
 
     #[test]
