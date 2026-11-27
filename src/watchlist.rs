@@ -165,6 +165,23 @@ async fn imported(m: &Mylar, comic_id: &str, poll: Poll) -> Result<(ComicIssues,
     }
 }
 
+/// `addComic` only queues the add, so success means nothing until the series shows up in `getIndex`.
+async fn listed(m: &Mylar, comic_id: &str, poll: Poll) -> Result<()> {
+    for attempt in 1..=poll.attempts {
+        if m.index()
+            .await?
+            .iter()
+            .any(|s| s.id.as_deref() == Some(comic_id))
+        {
+            return Ok(());
+        }
+        if attempt < poll.attempts {
+            time::sleep(poll.interval).await;
+        }
+    }
+    bail!("Mylar accepted addComic but the series never appeared on the watchlist")
+}
+
 /// Caps and paces `queueIssue` calls across every id in one `add` run.
 pub struct Budget {
     limit: usize,
@@ -276,7 +293,11 @@ pub async fn add(
         };
         if execute {
             if !row.already_listed {
-                match m.add_comic(&row.comic_id).await {
+                let confirmed = match m.add_comic(&row.comic_id).await {
+                    Ok(()) => listed(m, &row.comic_id, poll).await,
+                    Err(e) => Err(e),
+                };
+                match confirmed {
                     Ok(()) => row.added = true,
                     Err(e) => row.error = Some(format!("{e:#}")),
                 }
@@ -346,6 +367,18 @@ mod tests {
             mock = mock.and(query_param("id", id));
         }
         mock.respond_with(body).mount(server).await;
+    }
+
+    /// The watchlist before `addComic`, then with the added series on it.
+    async fn index_then(server: &MockServer, before: Value, after: Value) {
+        Mock::given(method("GET"))
+            .and(path("/api"))
+            .and(query_param("cmd", "getIndex"))
+            .respond_with(ok(before))
+            .up_to_n_times(1)
+            .mount(server)
+            .await;
+        reply(server, "getIndex", None, ok(after)).await;
     }
 
     fn ok(data: Value) -> ResponseTemplate {
@@ -427,11 +460,10 @@ mod tests {
     fn add_skips_watchlist_ids_and_wants_unowned_issues() {
         crate::mock::run(async {
             let server = MockServer::start().await;
-            reply(
+            index_then(
                 &server,
-                "getIndex",
-                None,
-                ok(json!([{"id": "1", "name": "Saga"}])),
+                json!([{"id": "1", "name": "Saga"}]),
+                json!([{"id": "1", "name": "Saga"}, {"id": "2"}]),
             )
             .await;
             reply(&server, "addComic", Some("2"), ok(json!("added"))).await;
@@ -501,7 +533,7 @@ mod tests {
     fn add_without_want_queues_nothing() {
         crate::mock::run(async {
             let server = MockServer::start().await;
-            reply(&server, "getIndex", None, ok(json!([]))).await;
+            index_then(&server, json!([]), json!([{"id": "2"}])).await;
             reply(&server, "addComic", Some("2"), ok(json!("added"))).await;
             let r = add(
                 "m",
@@ -517,7 +549,7 @@ mod tests {
             .unwrap();
             assert_eq!((r.added, r.queued, r.failed), (1, 0, 0));
             let sent = cmds(&server.received_requests().await.unwrap());
-            assert_eq!(sent, vec!["getIndex", "addComic"]);
+            assert_eq!(sent, vec!["getIndex", "addComic", "getIndex"]);
         })
     }
 
@@ -525,7 +557,7 @@ mod tests {
     fn add_reports_a_series_with_no_issues_yet() {
         crate::mock::run(async {
             let server = MockServer::start().await;
-            reply(&server, "getIndex", None, ok(json!([]))).await;
+            index_then(&server, json!([]), json!([{"id": "2"}])).await;
             reply(&server, "addComic", Some("2"), ok(json!("added"))).await;
             reply(&server, "getComic", Some("2"), ok(json!({"issues": []}))).await;
             let r = add(
@@ -543,6 +575,33 @@ mod tests {
             assert_eq!((r.added, r.failed), (1, 1));
             let err = r.series[0].error.as_deref().unwrap();
             assert!(err.contains("re-run mylar3.series.add"), "{err}");
+        })
+    }
+
+    #[test]
+    fn add_that_never_reaches_the_watchlist_is_a_row_error() {
+        crate::mock::run(async {
+            let server = MockServer::start().await;
+            reply(&server, "getIndex", None, ok(json!([]))).await;
+            reply(&server, "addComic", Some("2"), ok(json!("added"))).await;
+            let r = add(
+                "m",
+                &client(&server),
+                &["2".into()],
+                true,
+                true,
+                FAST,
+                Budget::new(100, Duration::ZERO),
+                Include::default(),
+            )
+            .await
+            .unwrap();
+            assert_eq!((r.added, r.failed), (0, 1));
+            let err = r.series[0].error.as_deref().unwrap();
+            assert!(err.contains("never appeared on the watchlist"), "{err}");
+            let sent = cmds(&server.received_requests().await.unwrap());
+            assert!(!sent.iter().any(|c| c == "getComic"), "{sent:?}");
+            assert_eq!(sent.iter().filter(|c| *c == "getIndex").count(), 1 + 5);
         })
     }
 
@@ -654,7 +713,7 @@ mod tests {
     }
 
     async fn added(server: &MockServer) {
-        reply(server, "getIndex", None, ok(json!([]))).await;
+        index_then(server, json!([]), json!([{"id": "2"}])).await;
         reply(server, "addComic", Some("2"), ok(json!("added"))).await;
         reply(
             server,

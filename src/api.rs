@@ -379,15 +379,18 @@ impl Mylar {
                 {
                     bail!("mylar addComic refused: {}", self.redact(msg));
                 }
-                if json.get("success") == Some(&serde_json::Value::Bool(false)) {
-                    bail!(
-                        "mylar addComic refused: {}",
-                        clip(&self.redact(&json.to_string()))
-                    );
+                if json.get("success") == Some(&serde_json::Value::Bool(true)) {
+                    return Ok(());
                 }
-                Ok(())
+                bail!(
+                    "mylar addComic: unexpected reply: {}",
+                    clip(&self.redact(&json.to_string()))
+                )
             }
-            ResponseBody::Text { .. } => Ok(()),
+            ResponseBody::Text { text } => bail!(
+                "mylar addComic: unexpected reply: {}",
+                clip(&self.redact(&text))
+            ),
         }
     }
 
@@ -734,6 +737,71 @@ mod tests {
                 .mount(&server)
                 .await;
             assert_eq!(client(&server).index().await.unwrap().len(), 2);
+        })
+    }
+
+    async fn add_comic_err(body: ResponseTemplate) -> String {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api"))
+            .and(query_param("cmd", "addComic"))
+            .respond_with(body)
+            .mount(&server)
+            .await;
+        format!("{:#}", client(&server).add_comic("2").await.unwrap_err())
+    }
+
+    #[test]
+    fn add_comic_accepts_only_the_success_envelope() {
+        crate::mock::run(async {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/api"))
+                .and(query_param("cmd", "addComic"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "success": true, "data": "Successfully queued up addding id: 2"
+                })))
+                .mount(&server)
+                .await;
+            client(&server).add_comic("2").await.unwrap();
+        })
+    }
+
+    #[test]
+    fn add_comic_rejects_a_login_page() {
+        crate::mock::run(async {
+            let err = add_comic_err(
+                ResponseTemplate::new(200)
+                    .set_body_string("<html><title>Mylar - Login</title></html>"),
+            )
+            .await;
+            assert!(
+                err.contains("unexpected reply") && err.contains("Login"),
+                "{err}"
+            );
+        })
+    }
+
+    #[test]
+    fn add_comic_rejects_invalid_apikey_text_without_the_key() {
+        crate::mock::run(async {
+            let err = add_comic_err(
+                ResponseTemplate::new(200).set_body_string("Invalid apikey KEY (apikey=KEY)"),
+            )
+            .await;
+            assert!(err.contains("Invalid apikey"), "{err}");
+            assert!(!err.contains("KEY"), "{err}");
+        })
+    }
+
+    #[test]
+    fn add_comic_rejects_json_without_success() {
+        crate::mock::run(async {
+            let err = add_comic_err(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"data": "x"})),
+            )
+            .await;
+            assert!(err.contains("unexpected reply"), "{err}");
         })
     }
 
