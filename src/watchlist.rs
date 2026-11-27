@@ -114,16 +114,12 @@ pub async fn search(name: &str, m: &Mylar, query: &str) -> Result<SearchReport> 
 pub fn comic_ids(ids: &[String]) -> Result<Vec<String>> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
-    for raw in ids.iter().flat_map(|s| s.split(',')) {
+    for raw in ids.iter().flat_map(|s| split_ids(s)) {
         let id = raw.trim();
         if id.is_empty() {
             continue;
         }
-        let id = if id.starts_with("http://") || id.starts_with("https://") {
-            volume_from_url(id)?
-        } else {
-            id
-        };
+        let id = if is_url(id) { volume_from_url(id)? } else { id };
         let id = id.strip_prefix("4050-").unwrap_or(id).trim();
         if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
             bail!("'{}' is not a ComicVine volume id", raw.trim());
@@ -137,6 +133,28 @@ pub fn comic_ids(ids: &[String]) -> Result<Vec<String>> {
         bail!("give at least one ComicVine id");
     }
     Ok(out)
+}
+
+fn is_url(s: &str) -> bool {
+    s.starts_with("http://") || s.starts_with("https://")
+}
+
+// Commas are legal in a URL query or fragment, and `?a=1,2` can't be told apart from
+// a following bare id, so once a URL reaches `?`/`#` only another URL ends it.
+fn split_ids(s: &str) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new();
+    let mut start = 0;
+    for (i, _) in s.match_indices(',') {
+        let cur = s[start..i].trim_start();
+        let rest = s[i + 1..].trim_start();
+        if is_url(cur) && cur.contains(['?', '#']) && !is_url(rest) {
+            continue;
+        }
+        out.push(&s[start..i]);
+        start = i + 1;
+    }
+    out.push(&s[start..]);
+    out
 }
 
 fn volume_from_url(url: &str) -> Result<&str> {
@@ -448,6 +466,19 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(ids, vec!["17993", "48771", "42"]);
+    }
+
+    #[test]
+    fn ids_keep_commas_inside_a_url_query() {
+        let ids = comic_ids(&[
+            "678,https://comicvine.gamespot.com/x/4050-17993/?a=1,2,https://comicvine.gamespot.com/y/4050-48771/#c,d".into(),
+            "9".into(),
+        ])
+        .unwrap();
+        assert_eq!(ids, vec!["678", "17993", "48771", "9"]);
+        assert_eq!(comic_ids(&["1,2,3".into()]).unwrap(), vec!["1", "2", "3"]);
+        let ids = comic_ids(&["https://comicvine.gamespot.com/x/4050-17993/,5".into()]).unwrap();
+        assert_eq!(ids, vec!["17993", "5"]);
     }
 
     #[test]
