@@ -13,6 +13,9 @@ const IGNORED: &str = "Ignored";
 const READ_CONCURRENCY: usize = 4;
 const MAX_GAP_RANGES: usize = 50;
 const SPARSE_SLACK: i64 = 10;
+const SMALL_SERIES: usize = 10;
+const SMALL_SERIES_SPAN: i64 = 100;
+const MAX_OUTLIERS: usize = 3;
 const NO_ID: &str = "Mylar returned this issue without an IssueID; refresh the series in Mylar";
 const NO_NUMBER: &str = "Mylar returned this annual without a number, which its annual queue needs; refresh the series in Mylar";
 
@@ -48,6 +51,8 @@ pub struct Gaps {
     pub truncated: bool,
     /// Numbering spans far more than the issue count, so gaps are not listed.
     pub renumbered_or_sparse: Option<NumberRange>,
+    /// Numbers far past the known issue total, left out of the gap ranges.
+    pub outliers: Vec<i64>,
 }
 
 #[orca_struct]
@@ -82,7 +87,7 @@ pub struct SeriesAudit {
     pub gaps: Gaps,
     /// The series' annuals, numbered apart from its issues, so no gaps are computed.
     pub annuals: AnnualAudit,
-    /// No missing issue, numbering gap or missing annual.
+    /// No missing issue, numbering gap, renumbered/sparse numbering or missing annual.
     pub complete: bool,
 }
 
@@ -99,7 +104,7 @@ pub struct SeriesError {
 pub struct AuditReport {
     pub name: String,
     pub series_checked: usize,
-    /// Series with a missing issue, a numbering gap or a missing annual.
+    /// Series with a missing issue, a numbering gap, renumbered/sparse numbering or a missing annual.
     pub incomplete: usize,
     pub missing_issues: usize,
     pub in_flight_issues: usize,
@@ -293,13 +298,32 @@ pub fn gaps(issues: &[IssueState], total_issues: Option<usize>) -> Gaps {
     // A legacy renumbering (1 then 700) or one bad metadata row spans far
     // more numbers than the series has issues; listing those holes is noise.
     let count = total_issues.unwrap_or(issues.len()).max(whole.len()) as i64;
-    if hi - lo + 1 > 2 * count + SPARSE_SLACK {
-        return Gaps {
-            renumbered_or_sparse: Some(NumberRange { from: lo, to: hi }),
-            ..Gaps::default()
+    let limit = 2 * count + SPARSE_SLACK;
+    let mut outliers = Vec::new();
+    let mut whole = whole;
+    if hi - lo + 1 > limit {
+        // A new series with few rows has too little history to call sparse;
+        // only a span this wide signals renumbering.
+        let small =
+            total_issues.is_none() && whole.len() < SMALL_SERIES && hi - lo < SMALL_SERIES_SPAN;
+        let past: Vec<i64> = match total_issues {
+            Some(_) => whole.range(lo + limit..).copied().collect(),
+            None => Vec::new(),
         };
+        if !past.is_empty() && past.len() <= MAX_OUTLIERS {
+            whole.retain(|n| *n < lo + limit);
+            outliers = past;
+        } else if !small {
+            return Gaps {
+                renumbered_or_sparse: Some(NumberRange { from: lo, to: hi }),
+                ..Gaps::default()
+            };
+        }
     }
-    let mut out = Gaps::default();
+    let mut out = Gaps {
+        outliers,
+        ..Gaps::default()
+    };
     for (&a, &b) in whole.iter().zip(whole.iter().skip(1)) {
         if b - a < 2 {
             continue;
@@ -357,7 +381,10 @@ pub fn audit_series(
         series,
         total_issues: issues.len(),
         by_status: status_counts(issues),
-        complete: missing.is_empty() && gaps.missing == 0 && annuals.missing.is_empty(),
+        complete: missing.is_empty()
+            && gaps.missing == 0
+            && gaps.renumbered_or_sparse.is_none()
+            && annuals.missing.is_empty(),
         no_id: missing.iter().filter(|m| m.issue_id.is_none()).count(),
         missing,
         in_flight: with_status(issues, SNATCHED),
@@ -728,17 +755,34 @@ mod tests {
     }
 
     #[test]
-    fn one_outlier_row_is_sparse_without_allocating_its_span() {
-        let mut rows = numbered(1..=20);
+    fn an_outlier_row_is_split_out_and_dense_gaps_still_listed() {
+        let mut rows = numbered((1..=20).filter(|n| *n != 7));
         rows.push(issue("x", "2019", "Downloaded"));
-        let g = gaps(&rows, Some(21));
-        assert!(g.ranges.is_empty());
-        assert_eq!(
-            g.renumbered_or_sparse,
-            Some(NumberRange { from: 1, to: 2019 })
-        );
+        let g = gaps(&rows, Some(20));
+        assert_eq!(g.renumbered_or_sparse, None);
+        assert_eq!(g.ranges, vec![NumberRange { from: 7, to: 7 }]);
+        assert_eq!((g.missing, g.outliers), (1, vec![2019]));
         rows.push(issue("y", "1000000", "Downloaded"));
         assert!(gaps(&rows, None).renumbered_or_sparse.is_some());
+    }
+
+    #[test]
+    fn small_new_series_lists_gaps_and_is_incomplete() {
+        let rows = numbered([1, 15]);
+        let g = gaps(&rows, None);
+        assert_eq!(g.renumbered_or_sparse, None);
+        assert_eq!(g.ranges, vec![NumberRange { from: 2, to: 14 }]);
+        assert_eq!(g.missing, 13);
+        assert!(!audit_series("c", None, None, &rows, &[]).complete);
+    }
+
+    #[test]
+    fn sparse_series_is_incomplete_and_counted() {
+        let a = audit_series("c", None, None, &numbered([1, 700]), &[]);
+        assert!(a.gaps.renumbered_or_sparse.is_some());
+        assert!(!a.complete);
+        let r = build_audit("m", vec![a], vec![]);
+        assert_eq!((r.incomplete, r.renumbered_or_sparse), (1, 1));
     }
 
     #[test]
@@ -752,11 +796,11 @@ mod tests {
 
     #[test]
     fn total_issues_widens_the_sparse_threshold() {
-        let rows = numbered([1, 40]);
+        let rows = numbered([1, 150]);
         assert!(gaps(&rows, None).renumbered_or_sparse.is_some());
-        let g = gaps(&rows, Some(40));
+        let g = gaps(&rows, Some(150));
         assert_eq!(g.renumbered_or_sparse, None);
-        assert_eq!(g.ranges, vec![NumberRange { from: 2, to: 39 }]);
+        assert_eq!(g.ranges, vec![NumberRange { from: 2, to: 149 }]);
     }
 
     #[test]

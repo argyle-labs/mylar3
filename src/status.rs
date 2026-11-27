@@ -349,7 +349,7 @@ fn summarize(a: &AuditReport, findings: &mut Vec<String>, notes: &mut Vec<String
     if summary.renumbered_or_sparse > 0 {
         notes.push(format!(
             "{} series number far past their issue count (legacy renumbering or a bad metadata row), \
-             so their gaps are not listed; mylar3.series.audit shows each span",
+             so their gaps are not listed and they count as incomplete; mylar3.series.audit shows each span",
             summary.renumbered_or_sparse,
         ));
     }
