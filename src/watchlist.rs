@@ -128,7 +128,7 @@ pub async fn search(name: &str, m: &Mylar, query: &str) -> Result<SearchReport> 
 pub fn comic_ids(ids: &[String]) -> Result<Vec<String>> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
-    for raw in ids.iter().flat_map(|s| split_ids(s)) {
+    for raw in split_all(ids)? {
         let id = raw.trim();
         if id.is_empty() {
             continue;
@@ -153,9 +153,18 @@ fn is_url(s: &str) -> bool {
     s.starts_with("http://") || s.starts_with("https://")
 }
 
-// Commas are legal in a URL query or fragment, and `?a=1,2` can't be told apart from
-// a following bare id, so once a URL reaches `?`/`#` only another URL ends it.
-fn split_ids(s: &str) -> Vec<&str> {
+fn split_all(ids: &[String]) -> Result<Vec<&str>> {
+    let mut out = Vec::new();
+    for s in ids {
+        out.extend(split_ids(s)?);
+    }
+    Ok(out)
+}
+
+// Commas are legal in a URL query or fragment, so once a URL reaches `?`/`#` only
+// another URL ends it. A trailing comma item that looks like an id is ambiguous
+// (`?ref=a,2`), so it is rejected rather than silently swallowed.
+fn split_ids(s: &str) -> Result<Vec<&str>> {
     let mut out: Vec<&str> = Vec::new();
     let mut start = 0;
     for (i, _) in s.match_indices(',') {
@@ -168,7 +177,26 @@ fn split_ids(s: &str) -> Vec<&str> {
         start = i + 1;
     }
     out.push(&s[start..]);
-    out
+    for tok in &out {
+        let tok = tok.trim();
+        let Some(q) = tok.find(['?', '#']) else {
+            continue;
+        };
+        if !is_url(tok) {
+            continue;
+        }
+        if let Some((_, tail)) = tok[q..].rsplit_once(',') {
+            let tail = tail.trim();
+            let digits = tail.strip_prefix("4050-").unwrap_or(tail);
+            if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+                bail!(
+                    "'{tok}' is ambiguous: '{tail}' could be part of the URL or a separate id; \
+                     pass '{tail}' with its own --id or before the URL"
+                );
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn volume_from_url(url: &str) -> Result<&str> {
@@ -622,7 +650,7 @@ mod tests {
     #[test]
     fn ids_keep_commas_inside_a_url_query() {
         let ids = comic_ids(&[
-            "678,https://comicvine.gamespot.com/x/4050-17993/?a=1,2,https://comicvine.gamespot.com/y/4050-48771/#c,d".into(),
+            "678,https://comicvine.gamespot.com/x/4050-17993/?a=1,b,https://comicvine.gamespot.com/y/4050-48771/#c,d".into(),
             "9".into(),
         ])
         .unwrap();
@@ -630,6 +658,23 @@ mod tests {
         assert_eq!(comic_ids(&["1,2,3".into()]).unwrap(), vec!["1", "2", "3"]);
         let ids = comic_ids(&["https://comicvine.gamespot.com/x/4050-17993/,5".into()]).unwrap();
         assert_eq!(ids, vec!["17993", "5"]);
+        let ids = comic_ids(&[
+            "https://comicvine.gamespot.com/x/4050-1/?a=1,b,https://comicvine.gamespot.com/y/4050-9/".into(),
+        ])
+        .unwrap();
+        assert_eq!(ids, vec!["1", "9"]);
+    }
+
+    #[test]
+    fn ids_reject_an_id_swallowed_by_a_url_query() {
+        for input in [
+            "https://comicvine.gamespot.com/x/4050-1/?ref=a,2",
+            "https://comicvine.gamespot.com/x/4050-1/#frag,4050-5",
+        ] {
+            let err = comic_ids(&[input.into()]).unwrap_err().to_string();
+            assert!(err.contains(input), "{err}");
+            assert!(err.contains("--id"), "{err}");
+        }
     }
 
     #[test]
