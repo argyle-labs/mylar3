@@ -13,6 +13,7 @@ const IGNORED: &str = "Ignored";
 const READ_CONCURRENCY: usize = 4;
 const MAX_GAP_RANGES: usize = 50;
 const SPARSE_SLACK: i64 = 10;
+const NO_ID: &str = "Mylar returned this issue without an IssueID; refresh the series in Mylar";
 
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,6 +62,8 @@ pub struct SeriesAudit {
     pub in_flight: Vec<MissingIssue>,
     /// Issues the user marked Ignored.
     pub ignored: Vec<MissingIssue>,
+    /// Missing issues Mylar returned without an IssueID; `want` cannot queue them.
+    pub no_id: usize,
     /// Non-negative whole numbers between the lowest and highest issue with no issue row.
     pub gaps: Gaps,
     pub complete: bool,
@@ -84,6 +87,7 @@ pub struct AuditReport {
     pub missing_issues: usize,
     pub in_flight_issues: usize,
     pub ignored_issues: usize,
+    pub no_id_issues: usize,
     pub gaps: usize,
     /// Series whose numbering is too sparse to list gaps.
     pub renumbered_or_sparse: usize,
@@ -107,7 +111,7 @@ pub struct UnrangedIssue {
 pub struct WantRow {
     pub comic_id: String,
     pub series: Option<String>,
-    pub issue_id: String,
+    pub issue_id: Option<String>,
     pub issue_number: Option<String>,
     pub previous_status: String,
     /// Mylar marked the issue Wanted and a search was requested.
@@ -300,6 +304,7 @@ pub fn audit_series(
         total_issues: issues.len(),
         by_status: counts(statuses.iter().map(String::as_str)),
         complete: missing.is_empty() && gaps.missing == 0,
+        no_id: missing.iter().filter(|m| m.issue_id.is_none()).count(),
         missing,
         in_flight: with_status(issues, SNATCHED),
         ignored: with_status(issues, IGNORED),
@@ -338,6 +343,7 @@ pub fn build_audit(name: &str, series: Vec<SeriesAudit>, errors: Vec<SeriesError
         missing_issues: series.iter().map(|s| s.missing.len()).sum(),
         in_flight_issues: series.iter().map(|s| s.in_flight.len()).sum(),
         ignored_issues: series.iter().map(|s| s.ignored.len()).sum(),
+        no_id_issues: series.iter().map(|s| s.no_id).sum(),
         gaps: series.iter().map(|s| s.gaps.missing).sum(),
         renumbered_or_sparse: series
             .iter()
@@ -431,14 +437,16 @@ pub async fn want(
         bail!("limit must be at least 1");
     }
     let read = read(m, series).await?;
-    let picked: Vec<_> = read
-        .comics
-        .iter()
-        .flat_map(|((comic_id, series, _), issues)| {
-            pick(issues, from, to, include)
-                .filter_map(move |i| Some((comic_id, series, i, i.id.clone()?)))
-        })
-        .collect();
+    let mut picked = Vec::new();
+    let mut no_id = Vec::new();
+    for ((comic_id, series, _), issues) in &read.comics {
+        for i in pick(issues, from, to, include) {
+            match i.id.clone() {
+                Some(id) => picked.push((comic_id, series, i, id)),
+                None => no_id.push((comic_id, series, i)),
+            }
+        }
+    }
     let unranged = read
         .comics
         .iter()
@@ -470,21 +478,31 @@ pub async fn want(
         rows.push(WantRow {
             comic_id: comic_id.clone(),
             series: series.clone(),
-            issue_id,
+            issue_id: Some(issue_id),
             issue_number: i.number.clone(),
             previous_status: status_of(i),
             search_requested,
             error,
         });
     }
+    let selected = rows.len();
+    rows.extend(no_id.into_iter().map(|(comic_id, series, i)| WantRow {
+        comic_id: comic_id.clone(),
+        series: series.clone(),
+        issue_id: None,
+        issue_number: i.number.clone(),
+        previous_status: status_of(i),
+        search_requested: false,
+        error: Some(NO_ID.to_string()),
+    }));
     Ok(WantReport {
         name: name.to_string(),
         dry_run: !execute,
         queued: rows.iter().filter(|r| r.search_requested).count(),
         failed: rows.iter().filter(|r| r.error.is_some()).count(),
         wantable,
-        selected: rows.len(),
-        remaining: wantable - rows.len(),
+        selected,
+        remaining: wantable - selected,
         issues: rows,
         unranged,
         errors: read.errors,
@@ -772,7 +790,7 @@ mod tests {
             assert_eq!(
                 r.issues
                     .iter()
-                    .map(|i| (i.issue_id.as_str(), i.previous_status.as_str()))
+                    .map(|i| (i.issue_id.as_deref().unwrap(), i.previous_status.as_str()))
                     .collect::<Vec<_>>(),
                 vec![("2", "Skipped"), ("4", "Failed")]
             );
@@ -828,7 +846,7 @@ mod tests {
                 assert_eq!(
                     r.issues
                         .iter()
-                        .map(|i| i.issue_id.as_str())
+                        .map(|i| i.issue_id.as_deref().unwrap())
                         .collect::<Vec<_>>(),
                     want
                 );
@@ -858,7 +876,7 @@ mod tests {
             assert!(r.dry_run);
             assert_eq!(r.queued, 0);
             assert_eq!(r.issues.len(), 1);
-            assert_eq!(r.issues[0].issue_id, "4");
+            assert_eq!(r.issues[0].issue_id.as_deref(), Some("4"));
             assert!(queued(&server).await.is_empty());
         })
     }
@@ -1039,6 +1057,80 @@ mod tests {
             .unwrap_err()
             .to_string();
             assert!(err.contains("limit"), "{err}");
+        })
+    }
+
+    async fn series_with_an_idless_issue(server: &MockServer) {
+        Mock::given(method("GET"))
+            .and(path("/api"))
+            .and(query_param("cmd", "getIndex"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "success": true, "data": [{"id": "400", "name": "Hole"}]
+            })))
+            .mount(server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api"))
+            .and(query_param("cmd", "getComic"))
+            .and(query_param("id", "400"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "success": true, "data": {"comic": [{"id": "400"}], "issues": [
+                    {"number": "1", "status": "Wanted"},
+                    {"id": "2", "number": "2", "status": "Skipped"},
+                    {"id": "3", "number": "3", "status": "Downloaded"}
+                ]}
+            })))
+            .mount(server)
+            .await;
+    }
+
+    #[test]
+    fn want_lists_idless_issues_as_errors_outside_the_limit() {
+        crate::mock::run(async {
+            let server = MockServer::start().await;
+            series_with_an_idless_issue(&server).await;
+            queue_ok(&server).await;
+            for execute in [false, true] {
+                let r = want(
+                    "m",
+                    &client(&server),
+                    Some("400"),
+                    false,
+                    None,
+                    None,
+                    Include::default(),
+                    1,
+                    Duration::ZERO,
+                    execute,
+                )
+                .await
+                .unwrap();
+                assert_eq!((r.wantable, r.selected, r.remaining), (1, 1, 0));
+                assert_eq!((r.queued, r.failed), (execute as usize, 1));
+                assert_eq!(r.issues.len(), 2);
+                assert_eq!(r.issues[0].issue_id.as_deref(), Some("2"));
+                let bad = &r.issues[1];
+                assert_eq!(bad.comic_id, "400");
+                assert_eq!(bad.series.as_deref(), Some("Hole"));
+                assert_eq!(bad.issue_id, None);
+                assert_eq!(bad.issue_number.as_deref(), Some("1"));
+                assert_eq!(bad.previous_status, "Wanted");
+                assert!(!bad.search_requested);
+                assert_eq!(bad.error.as_deref(), Some(NO_ID));
+            }
+            assert_eq!(queued(&server).await, vec!["2"]);
+        })
+    }
+
+    #[test]
+    fn audit_counts_idless_missing_issues() {
+        crate::mock::run(async {
+            let server = MockServer::start().await;
+            series_with_an_idless_issue(&server).await;
+            let r = audit("m", &client(&server), None).await.unwrap();
+            assert_eq!(r.no_id_issues, 1);
+            assert_eq!(r.series[0].no_id, 1);
+            assert_eq!(r.missing_issues, 2);
         })
     }
 }
