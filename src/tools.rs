@@ -7,7 +7,7 @@ use crate::issues::{self, FailReport, QueueReport, WantedReport};
 use crate::logs::{self, LogsReport};
 use crate::reconcile::{self, ReconcileReport, ResolveReport};
 use crate::remediate::{self, BacklogProcess, ConfigureReport};
-use crate::series::{self, AuditReport, WantReport};
+use crate::series::{self, AuditReport, Include, WantReport};
 use crate::status::{self, StatusReport};
 
 #[endpoint_resource(plugin = "mylar3")]
@@ -460,7 +460,7 @@ pub struct AuditArgs {
     pub series: Option<String>,
 }
 
-/// Report each watchlist series' issues not Downloaded/Archived and gaps in its issue numbering.
+/// Report each watchlist series' missing issues (not Downloaded/Archived/Snatched/Ignored), Snatched in-flight and Ignored issues apart, and gaps in its issue numbering.
 #[orca_tool(domain = "mylar3", verb = "series.audit", role = "read")]
 async fn mylar3_series_audit(args: AuditArgs, _ctx: &ToolCtx) -> Result<AuditReport> {
     let m = connect(&args.name).await?;
@@ -488,9 +488,17 @@ pub struct SeriesWantArgs {
     #[arg(long)]
     #[serde(default)]
     pub to: Option<String>,
+    /// Also re-queue Snatched issues, which may still be downloading.
+    #[arg(long)]
+    #[serde(default)]
+    pub include_snatched: bool,
+    /// Also re-queue issues marked Ignored.
+    #[arg(long)]
+    #[serde(default)]
+    pub include_ignored: bool,
 }
 
-/// Mark every issue of a series (or all series) not Downloaded/Archived Wanted and request a search for each.
+/// Mark every issue of a series (or all series) not Downloaded/Archived/Snatched/Ignored Wanted and request a search for each.
 #[orca_tool(
     domain = "mylar3",
     verb = "series.want",
@@ -508,6 +516,10 @@ async fn mylar3_series_want(args: SeriesWantArgs, ctx: &ToolCtx) -> Result<WantR
         args.all,
         args.from.as_deref(),
         args.to.as_deref(),
+        Include {
+            snatched: args.include_snatched,
+            ignored: args.include_ignored,
+        },
         !ctx.dry_run(),
     )
     .await
@@ -781,6 +793,8 @@ mod tests {
                 all: true,
                 from: None,
                 to: None,
+                include_snatched: false,
+                include_ignored: false,
             };
             let err = mylar3_series_want(args, &dry_ctx(role, dry_run))
                 .await

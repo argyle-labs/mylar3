@@ -7,6 +7,8 @@ use crate::api::{IssueState, Mylar, Series};
 use crate::issues;
 
 const HAVE: &[&str] = &["Downloaded", "Archived"];
+const SNATCHED: &str = "Snatched";
+const IGNORED: &str = "Ignored";
 const READ_CONCURRENCY: usize = 4;
 
 #[orca_struct]
@@ -31,8 +33,12 @@ pub struct SeriesAudit {
     pub series: Option<String>,
     pub total_issues: usize,
     pub by_status: Vec<StatusCount>,
-    /// Issues not Downloaded or Archived.
+    /// Issues not Downloaded, Archived, Snatched or Ignored.
     pub missing: Vec<MissingIssue>,
+    /// Snatched issues still downloading or awaiting post-processing.
+    pub in_flight: Vec<MissingIssue>,
+    /// Issues the user marked Ignored.
+    pub ignored: Vec<MissingIssue>,
     /// Whole numbers between the lowest and highest whole-numbered issue with no issue row.
     pub gaps: Vec<i64>,
     pub complete: bool,
@@ -54,6 +60,8 @@ pub struct AuditReport {
     /// Series with a missing issue or a numbering gap.
     pub incomplete: usize,
     pub missing_issues: usize,
+    pub in_flight_issues: usize,
+    pub ignored_issues: usize,
     pub gaps: usize,
     pub by_status: Vec<StatusCount>,
     pub series: Vec<SeriesAudit>,
@@ -143,6 +151,37 @@ fn have(i: &IssueState) -> bool {
     HAVE.contains(&status_of(i).as_str())
 }
 
+/// Which non-missing statuses `want` also re-queues.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Include {
+    pub snatched: bool,
+    pub ignored: bool,
+}
+
+fn wantable(i: &IssueState, include: Include) -> bool {
+    match status_of(i).as_str() {
+        SNATCHED => include.snatched,
+        IGNORED => include.ignored,
+        _ => !have(i),
+    }
+}
+
+fn row(i: &IssueState) -> MissingIssue {
+    MissingIssue {
+        issue_id: i.id.clone(),
+        issue_number: i.number.clone(),
+        status: status_of(i),
+    }
+}
+
+fn with_status(issues: &[IssueState], status: &str) -> Vec<MissingIssue> {
+    issues
+        .iter()
+        .filter(|i| status_of(i) == status)
+        .map(row)
+        .collect()
+}
+
 fn counts<'a>(statuses: impl Iterator<Item = &'a str>) -> Vec<StatusCount> {
     let mut by: BTreeMap<&str, usize> = BTreeMap::new();
     for s in statuses {
@@ -171,12 +210,8 @@ pub fn audit_series(comic_id: &str, series: Option<String>, issues: &[IssueState
     let statuses: Vec<String> = issues.iter().map(status_of).collect();
     let missing: Vec<MissingIssue> = issues
         .iter()
-        .filter(|i| !have(i))
-        .map(|i| MissingIssue {
-            issue_id: i.id.clone(),
-            issue_number: i.number.clone(),
-            status: status_of(i),
-        })
+        .filter(|i| wantable(i, Include::default()))
+        .map(row)
         .collect();
     let gaps = gaps(issues);
     SeriesAudit {
@@ -186,6 +221,8 @@ pub fn audit_series(comic_id: &str, series: Option<String>, issues: &[IssueState
         by_status: counts(statuses.iter().map(String::as_str)),
         complete: missing.is_empty() && gaps.is_empty(),
         missing,
+        in_flight: with_status(issues, SNATCHED),
+        ignored: with_status(issues, IGNORED),
         gaps,
     }
 }
@@ -210,6 +247,8 @@ pub fn build_audit(name: &str, series: Vec<SeriesAudit>, errors: Vec<SeriesError
         series_checked: series.len(),
         incomplete: series.iter().filter(|s| !s.complete).count(),
         missing_issues: series.iter().map(|s| s.missing.len()).sum(),
+        in_flight_issues: series.iter().map(|s| s.in_flight.len()).sum(),
+        ignored_issues: series.iter().map(|s| s.ignored.len()).sum(),
         gaps: series.iter().map(|s| s.gaps.len()).sum(),
         by_status: by
             .into_iter()
@@ -233,22 +272,27 @@ pub fn pick(
     issues: &[IssueState],
     from: Option<f64>,
     to: Option<f64>,
+    include: Include,
 ) -> impl Iterator<Item = &IssueState> {
-    issues.iter().filter(move |i| !have(i)).filter(move |i| {
-        if from.is_none() && to.is_none() {
-            return true;
-        }
-        let Some(n) = i
-            .number
-            .as_deref()
-            .and_then(|n| n.trim().parse::<f64>().ok())
-        else {
-            return false;
-        };
-        from.is_none_or(|f| n >= f) && to.is_none_or(|t| n <= t)
-    })
+    issues
+        .iter()
+        .filter(move |i| wantable(i, include))
+        .filter(move |i| {
+            if from.is_none() && to.is_none() {
+                return true;
+            }
+            let Some(n) = i
+                .number
+                .as_deref()
+                .and_then(|n| n.trim().parse::<f64>().ok())
+            else {
+                return false;
+            };
+            from.is_none_or(|f| n >= f) && to.is_none_or(|t| n <= t)
+        })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn want(
     name: &str,
     m: &Mylar,
@@ -256,6 +300,7 @@ pub async fn want(
     all: bool,
     from: Option<&str>,
     to: Option<&str>,
+    include: Include,
     execute: bool,
 ) -> Result<WantReport> {
     let series = series.map(str::trim).filter(|s| !s.is_empty());
@@ -269,7 +314,7 @@ pub async fn want(
     let read = read(m, series).await?;
     let mut rows = Vec::new();
     for (comic_id, series, issues) in &read.comics {
-        for i in pick(issues, from, to) {
+        for i in pick(issues, from, to, include) {
             let Some(issue_id) = i.id.clone() else {
                 continue;
             };
@@ -340,7 +385,9 @@ mod tests {
                     {"id": "1", "number": "1", "status": "Downloaded", "releaseDate": "2012-03-14"},
                     {"id": "2", "number": "2", "status": "Skipped", "releaseDate": "2012-04-11"},
                     {"id": "4", "number": "4", "status": "Failed", "releaseDate": "2012-06-13"},
-                    {"id": "5", "number": "5", "status": "Archived", "releaseDate": "2012-07-11"}
+                    {"id": "5", "number": "5", "status": "Archived", "releaseDate": "2012-07-11"},
+                    {"id": "6", "number": "6", "status": "Snatched"},
+                    {"id": "7", "number": "7", "status": "Ignored"}
                 ]),
             ),
             (
@@ -413,17 +460,33 @@ mod tests {
                 issue("3", "3", "Archived"),
                 issue("4", "4", "Wanted"),
                 issue("5", "5", "Ignored"),
+                issue("6", "6", "Snatched"),
             ],
         );
-        assert_eq!(a.total_issues, 5);
+        assert_eq!(a.total_issues, 6);
         assert!(!a.complete);
         assert_eq!(
             a.missing
                 .iter()
                 .map(|m| (m.issue_number.as_deref().unwrap(), m.status.as_str()))
                 .collect::<Vec<_>>(),
-            vec![("2", "Skipped"), ("4", "Wanted"), ("5", "Ignored")]
+            vec![("2", "Skipped"), ("4", "Wanted")]
         );
+        assert_eq!(a.in_flight.len(), 1);
+        assert_eq!(a.in_flight[0].issue_id.as_deref(), Some("6"));
+        assert_eq!(a.ignored.len(), 1);
+        assert_eq!(a.ignored[0].issue_id.as_deref(), Some("5"));
+        let held = audit_series(
+            "1",
+            None,
+            &[
+                issue("1", "1", "Downloaded"),
+                issue("2", "2", "Snatched"),
+                issue("3", "3", "Ignored"),
+            ],
+        );
+        assert!(held.complete);
+        assert!(held.missing.is_empty());
         assert_eq!(
             a.by_status
                 .iter()
@@ -445,6 +508,8 @@ mod tests {
             assert_eq!(r.series_checked, 2);
             assert_eq!(r.incomplete, 1);
             assert_eq!(r.missing_issues, 2);
+            assert_eq!(r.in_flight_issues, 1);
+            assert_eq!(r.ignored_issues, 1);
             assert_eq!(r.gaps, 1);
             assert_eq!(r.errors.len(), 1);
             assert_eq!(r.errors[0].comic_id, "300");
@@ -470,9 +535,18 @@ mod tests {
             let server = MockServer::start().await;
             watchlist(&server).await;
             queue_ok(&server).await;
-            let r = want("m", &client(&server), Some("Saga"), false, None, None, true)
-                .await
-                .unwrap();
+            let r = want(
+                "m",
+                &client(&server),
+                Some("Saga"),
+                false,
+                None,
+                None,
+                Include::default(),
+                true,
+            )
+            .await
+            .unwrap();
             assert_eq!(r.queued, 2);
             assert_eq!(r.failed, 0);
             assert_eq!(
@@ -483,6 +557,60 @@ mod tests {
                 vec![("2", "Skipped"), ("4", "Failed")]
             );
             assert_eq!(queued(&server).await, vec!["2", "4"]);
+        })
+    }
+
+    #[test]
+    fn want_opts_in_to_snatched_and_ignored() {
+        crate::mock::run(async {
+            let server = MockServer::start().await;
+            watchlist(&server).await;
+            queue_ok(&server).await;
+            for (include, extra) in [
+                (
+                    Include {
+                        snatched: true,
+                        ignored: false,
+                    },
+                    vec!["6"],
+                ),
+                (
+                    Include {
+                        snatched: false,
+                        ignored: true,
+                    },
+                    vec!["7"],
+                ),
+                (
+                    Include {
+                        snatched: true,
+                        ignored: true,
+                    },
+                    vec!["6", "7"],
+                ),
+            ] {
+                let r = want(
+                    "m",
+                    &client(&server),
+                    Some("Saga"),
+                    false,
+                    None,
+                    None,
+                    include,
+                    false,
+                )
+                .await
+                .unwrap();
+                let mut want = vec!["2", "4"];
+                want.extend(extra);
+                assert_eq!(
+                    r.issues
+                        .iter()
+                        .map(|i| i.issue_id.as_str())
+                        .collect::<Vec<_>>(),
+                    want
+                );
+            }
         })
     }
 
@@ -498,6 +626,7 @@ mod tests {
                 true,
                 Some("3"),
                 Some("10"),
+                Include::default(),
                 false,
             )
             .await
@@ -521,9 +650,18 @@ mod tests {
                 .respond_with(ResponseTemplate::new(200).set_body_string("busy"))
                 .mount(&server)
                 .await;
-            let r = want("m", &client(&server), Some("100"), false, None, None, true)
-                .await
-                .unwrap();
+            let r = want(
+                "m",
+                &client(&server),
+                Some("100"),
+                false,
+                None,
+                None,
+                Include::default(),
+                true,
+            )
+            .await
+            .unwrap();
             assert_eq!(r.failed, 2);
             assert!(r.issues[0]
                 .error
@@ -538,16 +676,25 @@ mod tests {
         crate::mock::run(async {
             let m = Mylar::new("http://127.0.0.1:1", "KEY", None);
             for (s, all) in [(None, false), (Some("Saga"), true), (Some(" "), false)] {
-                let err = want("m", &m, s, all, None, None, false)
+                let err = want("m", &m, s, all, None, None, Include::default(), false)
                     .await
                     .unwrap_err()
                     .to_string();
                 assert!(err.contains("all"), "{err}");
             }
-            let err = want("m", &m, None, true, Some("x"), None, false)
-                .await
-                .unwrap_err()
-                .to_string();
+            let err = want(
+                "m",
+                &m,
+                None,
+                true,
+                Some("x"),
+                None,
+                Include::default(),
+                false,
+            )
+            .await
+            .unwrap_err()
+            .to_string();
             assert!(err.contains("not an issue number"), "{err}");
         })
     }
