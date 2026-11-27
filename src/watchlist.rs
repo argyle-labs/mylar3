@@ -6,8 +6,7 @@ use plugin_toolkit::serde_json::Value;
 use plugin_toolkit::time;
 
 use crate::api::{ComicIssues, FoundComic, IssueState, Mylar};
-
-const HAVE: &[&str] = &["Downloaded", "Archived"];
+use crate::issues::{self, Include};
 
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -187,10 +186,9 @@ impl Budget {
     }
 }
 
-fn unowned(comic: &ComicIssues) -> impl Iterator<Item = (&IssueState, String)> {
-    comic.issues.iter().filter_map(|i| {
-        let status = i.status.as_deref().map(str::trim);
-        if status.is_some_and(|s| HAVE.contains(&s)) {
+fn unowned(comic: &ComicIssues, include: Include) -> impl Iterator<Item = (&IssueState, String)> {
+    comic.issues.iter().filter_map(move |i| {
+        if !issues::wantable(i.status.as_deref(), include) {
             return None;
         }
         Some((i, i.id.clone()?))
@@ -202,13 +200,14 @@ async fn want_issues(
     comic_id: &str,
     poll: Poll,
     budget: &mut Budget,
+    include: Include,
     row: &mut AddRow,
 ) -> Result<()> {
     let (comic, settled) = imported(m, comic_id, poll).await?;
     row.series = comic.comic.first().and_then(|c| c.name.clone());
     let loaded = comic.issues.len();
     let expected = total(&comic);
-    let picked: Vec<_> = unowned(&comic).collect();
+    let picked: Vec<_> = unowned(&comic, include).collect();
     let selected = budget.take(picked.len());
     row.wantable = Some(picked.len());
     row.selected = Some(selected);
@@ -246,6 +245,7 @@ async fn want_issues(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn add(
     name: &str,
     m: &Mylar,
@@ -254,6 +254,7 @@ pub async fn add(
     execute: bool,
     poll: Poll,
     mut budget: Budget,
+    include: Include,
 ) -> Result<AddReport> {
     let ids = comic_ids(ids)?;
     if budget.limit == 0 {
@@ -282,7 +283,7 @@ pub async fn add(
             }
             if want && row.error.is_none() {
                 let id = row.comic_id.clone();
-                if let Err(e) = want_issues(m, &id, poll, &mut budget, &mut row).await {
+                if let Err(e) = want_issues(m, &id, poll, &mut budget, include, &mut row).await {
                     row.error = Some(format!("{e:#}"));
                 }
             }
@@ -290,7 +291,7 @@ pub async fn add(
             match m.comic(&row.comic_id).await {
                 Ok(comic) => {
                     row.series = comic.comic.first().and_then(|c| c.name.clone());
-                    let wantable = unowned(&comic).count();
+                    let wantable = unowned(&comic, include).count();
                     let selected = budget.take(wantable);
                     budget.used += selected;
                     row.wantable = Some(wantable);
@@ -477,6 +478,7 @@ mod tests {
                 true,
                 FAST,
                 Budget::new(100, Duration::ZERO),
+                Include::default(),
             )
             .await
             .unwrap();
@@ -509,6 +511,7 @@ mod tests {
                 true,
                 FAST,
                 Budget::new(100, Duration::ZERO),
+                Include::default(),
             )
             .await
             .unwrap();
@@ -533,6 +536,7 @@ mod tests {
                 true,
                 FAST,
                 Budget::new(100, Duration::ZERO),
+                Include::default(),
             )
             .await
             .unwrap();
@@ -563,6 +567,7 @@ mod tests {
                 true,
                 FAST,
                 Budget::new(100, Duration::ZERO),
+                Include::default(),
             )
             .await
             .unwrap();
@@ -588,6 +593,7 @@ mod tests {
                 true,
                 FAST,
                 Budget::new(100, Duration::ZERO),
+                Include::default(),
             )
             .await
             .unwrap();
@@ -618,6 +624,7 @@ mod tests {
                 true,
                 FAST,
                 Budget::new(100, Duration::ZERO),
+                Include::default(),
             )
             .await
             .unwrap();
@@ -675,6 +682,7 @@ mod tests {
                 true,
                 FAST,
                 Budget::new(100, Duration::ZERO),
+                Include::default(),
             )
             .await
             .unwrap();
@@ -698,6 +706,7 @@ mod tests {
                 true,
                 FAST,
                 Budget::new(100, Duration::ZERO),
+                Include::default(),
             )
             .await
             .unwrap();
@@ -725,6 +734,7 @@ mod tests {
                 true,
                 FAST,
                 Budget::new(100, Duration::ZERO),
+                Include::default(),
             )
             .await
             .unwrap();
@@ -756,6 +766,7 @@ mod tests {
                 false,
                 FAST,
                 Budget::new(2, Duration::ZERO),
+                Include::default(),
             )
             .await
             .unwrap();
@@ -797,6 +808,7 @@ mod tests {
                 true,
                 FAST,
                 Budget::new(4, Duration::ZERO),
+                Include::default(),
             )
             .await
             .unwrap();
@@ -820,11 +832,96 @@ mod tests {
                 true,
                 FAST,
                 Budget::new(0, Duration::ZERO),
+                Include::default(),
             )
             .await
             .unwrap_err()
             .to_string();
             assert!(err.contains("limit"), "{err}");
+        })
+    }
+
+    async fn queued_by_status(include: Include) -> Vec<String> {
+        let server = MockServer::start().await;
+        reply(&server, "getIndex", None, ok(json!([{"id": "2"}]))).await;
+        reply(
+            &server,
+            "getComic",
+            Some("2"),
+            ok(json!({
+                "comic": [{"id": "2", "total_issues": "6"}],
+                "issues": [
+                    {"id": "20", "number": "1", "status": "Wanted"},
+                    {"id": "21", "number": "2", "status": "Skipped"},
+                    {"id": "22", "number": "3", "status": "Failed"},
+                    {"id": "23", "number": "4", "status": "Snatched"},
+                    {"id": "24", "number": "5", "status": "Ignored"},
+                    {"id": "25", "number": "6", "status": "Downloaded"}
+                ]
+            })),
+        )
+        .await;
+        reply(
+            &server,
+            "queueIssue",
+            None,
+            ResponseTemplate::new(200).set_body_string("OK"),
+        )
+        .await;
+        let r = add(
+            "m",
+            &client(&server),
+            &["2".into()],
+            true,
+            true,
+            FAST,
+            Budget::new(100, Duration::ZERO),
+            include,
+        )
+        .await
+        .unwrap();
+        r.series[0]
+            .issues
+            .iter()
+            .map(|i| i.issue_id.clone())
+            .collect()
+    }
+
+    #[test]
+    fn add_skips_snatched_and_ignored_by_default() {
+        crate::mock::run(async {
+            assert_eq!(
+                queued_by_status(Include::default()).await,
+                vec!["20", "21", "22"]
+            );
+        })
+    }
+
+    #[test]
+    fn add_include_snatched_queues_snatched() {
+        crate::mock::run(async {
+            let include = Include {
+                snatched: true,
+                ignored: false,
+            };
+            assert_eq!(
+                queued_by_status(include).await,
+                vec!["20", "21", "22", "23"]
+            );
+        })
+    }
+
+    #[test]
+    fn add_include_ignored_queues_ignored() {
+        crate::mock::run(async {
+            let include = Include {
+                snatched: false,
+                ignored: true,
+            };
+            assert_eq!(
+                queued_by_status(include).await,
+                vec!["20", "21", "22", "24"]
+            );
         })
     }
 }

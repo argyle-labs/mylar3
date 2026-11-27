@@ -3,7 +3,7 @@ use plugin_toolkit::prelude::*;
 use crate::acquisition::{ClientProvider, ResolvedDownloadClient};
 use crate::api::Mylar;
 use crate::execute;
-use crate::issues::{self, FailReport, QueueReport, WantedReport};
+use crate::issues::{self, FailReport, Include, QueueReport, WantedReport};
 use crate::logs::{self, LogsReport};
 use crate::reconcile::{self, ReconcileReport, ResolveReport};
 use crate::remediate::{self, BacklogProcess, ConfigureReport};
@@ -474,7 +474,7 @@ pub struct SeriesAddArgs {
     /// ComicVine volume ids (`12345` or `4050-12345`), repeated or comma-separated.
     #[arg(long = "id", required = true, num_args = 1..)]
     pub ids: Vec<String>,
-    /// Mark each added series' issues not Downloaded/Archived Wanted and request a search.
+    /// Mark each added series' issues not Downloaded/Archived/Snatched/Ignored Wanted and request a search.
     #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
     #[serde(default = "default_true")]
     pub want: bool,
@@ -486,6 +486,14 @@ pub struct SeriesAddArgs {
     #[arg(long, default_value_t = default_want_pace_ms())]
     #[serde(default = "default_want_pace_ms")]
     pub pace_ms: u64,
+    /// Also re-queue Snatched issues, which may still be downloading.
+    #[arg(long)]
+    #[serde(default)]
+    pub include_snatched: bool,
+    /// Also re-queue issues marked Ignored.
+    #[arg(long)]
+    #[serde(default)]
+    pub include_ignored: bool,
 }
 
 fn default_true() -> bool {
@@ -526,6 +534,10 @@ async fn mylar3_series_add(args: SeriesAddArgs, ctx: &ToolCtx) -> Result<AddRepo
         !ctx.dry_run(),
         watchlist::IMPORT_POLL,
         watchlist::Budget::new(args.limit, want_pace(args.pace_ms)),
+        Include {
+            snatched: args.include_snatched,
+            ignored: args.include_ignored,
+        },
     )
     .await
 }
@@ -811,6 +823,8 @@ mod tests {
                 want: true,
                 limit: 50,
                 pace_ms: 0,
+                include_snatched: false,
+                include_ignored: false,
             };
             let err = mylar3_series_add(args, &dry_ctx(role, dry_run))
                 .await

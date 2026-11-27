@@ -5,6 +5,26 @@ use crate::api::{ArcIssue, IssueState, Mylar, Series, Snatch, Wanted};
 pub const DEFAULT_LIMIT: usize = 200;
 pub const MAX_LIMIT: usize = 1000;
 
+const HAVE: &[&str] = &["Downloaded", "Archived"];
+const SNATCHED: &str = "Snatched";
+const IGNORED: &str = "Ignored";
+
+/// Which non-missing statuses a want run also re-queues.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Include {
+    pub snatched: bool,
+    pub ignored: bool,
+}
+
+/// Snatched may still be downloading and Ignored was set by the user, so both are opt-in.
+pub fn wantable(status: Option<&str>, include: Include) -> bool {
+    match status.map(str::trim).unwrap_or_default() {
+        SNATCHED => include.snatched,
+        IGNORED => include.ignored,
+        s => !HAVE.contains(&s),
+    }
+}
+
 const MAYBE_APPLIED: &str = "the write may already have been applied; check status before retrying";
 
 #[orca_struct]
