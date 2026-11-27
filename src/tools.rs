@@ -525,7 +525,7 @@ fn want_pace(pace_ms: u64) -> std::time::Duration {
     std::time::Duration::from_millis(pace_ms.max(MIN_WANT_PACE_MS))
 }
 
-/// Mark the issues and annuals of a series (or all series) not Downloaded/Archived/Snatched/Ignored Wanted and request a search for each; a `from`/`to` range selects issues only and leaves annuals out.
+/// Mark the issues and annuals of a series (or all series) not Downloaded/Archived/Snatched/Ignored Wanted and request a search for each; a `from`/`to` range selects issues only and leaves annuals out, counted in `annuals_excluded`.
 #[orca_tool(
     domain = "mylar3",
     verb = "series.want",

@@ -163,6 +163,8 @@ pub struct WantReport {
     pub issues: Vec<WantRow>,
     /// Wantable issues whose number a `from`/`to` range cannot place; not queued.
     pub unranged: Vec<UnrangedIssue>,
+    /// Wantable annuals left out because a `from`/`to` range was given.
+    pub annuals_excluded: usize,
     /// Series whose issues could not be read.
     pub errors: Vec<SeriesError>,
 }
@@ -529,15 +531,16 @@ pub async fn want(
     let ranged = from.is_some() || to.is_some();
     let mut picked = Vec::new();
     let mut unqueueable = Vec::new();
+    let mut annuals_excluded = 0;
     for c in &read.comics {
         let (comic_id, series, _) = &c.target;
         let issues = pick(&c.issues, from, to, include).map(|i| (i, false));
         // Annuals number their own sequence, so a range over the series' issue numbers excludes them.
-        let annuals = c
-            .annuals
-            .iter()
-            .filter(|i| !ranged && wantable(i, include))
-            .map(|i| (i, true));
+        let annuals = c.annuals.iter().filter(|i| wantable(i, include));
+        if ranged {
+            annuals_excluded += annuals.clone().count();
+        }
+        let annuals = annuals.filter(|_| !ranged).map(|i| (i, true));
         for (i, annual) in issues.chain(annuals) {
             match (i.id.clone(), annual && i.number.is_none()) {
                 (Some(_), true) => unqueueable.push((comic_id, series, i, annual, NO_NUMBER)),
@@ -618,6 +621,7 @@ pub async fn want(
         remaining: wantable - selected,
         issues: rows,
         unranged,
+        annuals_excluded,
         errors: read.errors,
     })
 }
@@ -1473,6 +1477,34 @@ mod tests {
             .await
             .unwrap();
             assert!(ranged.issues.iter().all(|i| !i.annual));
+        })
+    }
+
+    #[test]
+    fn a_range_reports_the_annuals_it_leaves_out() {
+        crate::mock::run(async {
+            let server = MockServer::start().await;
+            series_with_annuals(&server).await;
+            queue_ok(&server).await;
+            for execute in [false, true] {
+                for (from, excluded) in [(Some("1"), 2), (None, 0)] {
+                    let r = want(
+                        "m",
+                        &client(&server),
+                        Some("500"),
+                        false,
+                        from,
+                        None,
+                        Include::default(),
+                        100,
+                        Duration::ZERO,
+                        execute,
+                    )
+                    .await
+                    .unwrap();
+                    assert_eq!(r.annuals_excluded, excluded);
+                }
+            }
         })
     }
 }
