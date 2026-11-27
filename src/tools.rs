@@ -475,7 +475,7 @@ pub struct SeriesAddArgs {
     /// ComicVine volume ids (`12345`, `4050-12345`, or a ComicVine volume URL, scheme optional), repeated or comma-separated.
     #[arg(long = "id", required = true, num_args = 1..)]
     pub ids: Vec<String>,
-    /// Mark each added series' issues not Downloaded/Archived/Snatched/Ignored Wanted and request a search.
+    /// Queue each added series' Wanted, Skipped and Failed issues for search (Snatched and Ignored only with `--include-snatched`/`--include-ignored`), capped by `--limit` and paced by `--pace-ms`.
     #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
     #[serde(default = "default_true")]
     pub want: bool,
@@ -532,7 +532,7 @@ fn want_pace(pace_ms: u64) -> std::time::Duration {
     std::time::Duration::from_millis(pace_ms.max(MIN_WANT_PACE_MS))
 }
 
-/// Add series to Mylar's watchlist by ComicVine id, skipping ones already on it, then want their issues; series errors and refused issues are counted apart, and work cut off by `max_new`, the search limit or the run deadline is reported `pending` for a re-run.
+/// Add series to Mylar's watchlist by ComicVine id, skipping ones already on it, then want their issues; series loaded below ComicVine's issue count report a `shortfall`, series errors and refused issues are counted apart, and work cut off by `max_new`, the search limit or the run deadline is reported `pending` for a re-run.
 #[orca_tool(
     domain = "mylar3",
     verb = "series.add",
