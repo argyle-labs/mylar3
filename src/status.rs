@@ -1135,7 +1135,7 @@ mod tests {
             .collect();
         crate::series::build_audit(
             "m",
-            vec![crate::series::audit_series("1", None, None, &rows)],
+            vec![crate::series::audit_series("1", None, None, &rows, &[])],
             Vec::new(),
         )
     }

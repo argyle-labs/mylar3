@@ -464,7 +464,7 @@ pub struct AuditArgs {
     pub series: Option<String>,
 }
 
-/// Report each watchlist series' missing issues (not Downloaded/Archived/Snatched/Ignored), Snatched in-flight and Ignored issues apart, and gaps in its issue numbering.
+/// Report each watchlist series' missing issues (not Downloaded/Archived/Snatched/Ignored), Snatched in-flight and Ignored issues apart, and gaps in its issue numbering; its annuals get the same treatment in a separate section, without gaps.
 #[orca_tool(domain = "mylar3", verb = "series.audit", role = "read")]
 async fn mylar3_series_audit(args: AuditArgs, _ctx: &ToolCtx) -> Result<AuditReport> {
     let m = connect(&args.name).await?;
@@ -484,7 +484,7 @@ pub struct SeriesWantArgs {
     #[arg(long)]
     #[serde(default)]
     pub all: bool,
-    /// Lowest issue number to queue, inclusive.
+    /// Lowest issue number to queue, inclusive; any range leaves annuals out.
     #[arg(long)]
     #[serde(default)]
     pub from: Option<String>,
@@ -492,15 +492,15 @@ pub struct SeriesWantArgs {
     #[arg(long)]
     #[serde(default)]
     pub to: Option<String>,
-    /// Also re-queue Snatched issues, which may still be downloading.
+    /// Also re-queue Snatched issues and annuals, which may still be downloading.
     #[arg(long)]
     #[serde(default)]
     pub include_snatched: bool,
-    /// Also re-queue issues marked Ignored.
+    /// Also re-queue issues and annuals marked Ignored.
     #[arg(long)]
     #[serde(default)]
     pub include_ignored: bool,
-    /// Issues to queue this run, each one an indexer search; rerun to queue the `remaining`.
+    /// Issues and annuals to queue this run, each one an indexer search; rerun to queue the `remaining`.
     #[arg(long, default_value_t = default_want_limit())]
     #[serde(default = "default_want_limit")]
     pub limit: usize,
@@ -525,7 +525,7 @@ fn want_pace(pace_ms: u64) -> std::time::Duration {
     std::time::Duration::from_millis(pace_ms.max(MIN_WANT_PACE_MS))
 }
 
-/// Mark every issue of a series (or all series) not Downloaded/Archived/Snatched/Ignored Wanted and request a search for each.
+/// Mark the issues and annuals of a series (or all series) not Downloaded/Archived/Snatched/Ignored Wanted and request a search for each; a `from`/`to` range selects issues only and leaves annuals out.
 #[orca_tool(
     domain = "mylar3",
     verb = "series.want",

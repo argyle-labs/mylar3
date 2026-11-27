@@ -14,6 +14,7 @@ const READ_CONCURRENCY: usize = 4;
 const MAX_GAP_RANGES: usize = 50;
 const SPARSE_SLACK: i64 = 10;
 const NO_ID: &str = "Mylar returned this issue without an IssueID; refresh the series in Mylar";
+const NO_NUMBER: &str = "Mylar returned this annual without a number, which its annual queue needs; refresh the series in Mylar";
 
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +51,19 @@ pub struct Gaps {
 }
 
 #[orca_struct]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AnnualAudit {
+    pub total_annuals: usize,
+    pub by_status: Vec<StatusCount>,
+    /// Annuals not Downloaded, Archived, Snatched or Ignored.
+    pub missing: Vec<MissingIssue>,
+    pub in_flight: Vec<MissingIssue>,
+    pub ignored: Vec<MissingIssue>,
+    /// Missing annuals Mylar returned without an IssueID; `want` cannot queue them.
+    pub no_id: usize,
+}
+
+#[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeriesAudit {
     pub comic_id: String,
@@ -66,6 +80,9 @@ pub struct SeriesAudit {
     pub no_id: usize,
     /// Non-negative whole numbers between the lowest and highest issue with no issue row.
     pub gaps: Gaps,
+    /// The series' annuals, numbered apart from its issues, so no gaps are computed.
+    pub annuals: AnnualAudit,
+    /// No missing issue, numbering gap or missing annual.
     pub complete: bool,
 }
 
@@ -82,15 +99,20 @@ pub struct SeriesError {
 pub struct AuditReport {
     pub name: String,
     pub series_checked: usize,
-    /// Series with a missing issue or a numbering gap.
+    /// Series with a missing issue, a numbering gap or a missing annual.
     pub incomplete: usize,
     pub missing_issues: usize,
     pub in_flight_issues: usize,
     pub ignored_issues: usize,
     pub no_id_issues: usize,
+    pub missing_annuals: usize,
+    pub in_flight_annuals: usize,
+    pub ignored_annuals: usize,
+    pub no_id_annuals: usize,
     pub gaps: usize,
     /// Series whose numbering is too sparse to list gaps.
     pub renumbered_or_sparse: usize,
+    /// Regular issues only; each series' `annuals.by_status` counts its annuals.
     pub by_status: Vec<StatusCount>,
     pub series: Vec<SeriesAudit>,
     /// Series whose issues could not be read.
@@ -113,6 +135,7 @@ pub struct WantRow {
     pub series: Option<String>,
     pub issue_id: Option<String>,
     pub issue_number: Option<String>,
+    pub annual: bool,
     pub previous_status: String,
     /// Mylar marked the issue Wanted and a search was requested.
     pub search_requested: bool,
@@ -126,11 +149,11 @@ pub struct WantReport {
     pub dry_run: bool,
     pub queued: usize,
     pub failed: usize,
-    /// Issues in scope that could be queued.
+    /// Issues and annuals in scope that could be queued.
     pub wantable: usize,
-    /// Issues this run queues (or, on a dry run, would queue), at most `limit`.
+    /// Issues and annuals this run queues (or, on a dry run, would queue), at most `limit`.
     pub selected: usize,
-    /// Wantable issues left for a later run.
+    /// Wantable issues and annuals left for a later run.
     pub remaining: usize,
     pub issues: Vec<WantRow>,
     /// Wantable issues whose number a `from`/`to` range cannot place; not queued.
@@ -139,8 +162,14 @@ pub struct WantReport {
     pub errors: Vec<SeriesError>,
 }
 
+struct Comic {
+    target: Target,
+    issues: Vec<IssueState>,
+    annuals: Vec<IssueState>,
+}
+
 struct Read {
-    comics: Vec<(Target, Vec<IssueState>)>,
+    comics: Vec<Comic>,
     errors: Vec<SeriesError>,
 }
 
@@ -178,8 +207,11 @@ async fn read_index(m: &Mylar, index: &[Series], series: Option<&str>) -> Result
             match c {
                 Ok(c) => {
                     let total = c.comic.first().and_then(|x| x.total_issues).or(*total);
-                    out.comics
-                        .push(((id.clone(), name.clone(), total), c.issues))
+                    out.comics.push(Comic {
+                        target: (id.clone(), name.clone(), total),
+                        issues: c.issues,
+                        annuals: c.annuals,
+                    })
                 }
                 Err(e) => out.errors.push(SeriesError {
                     comic_id: id.clone(),
@@ -285,30 +317,53 @@ pub fn gaps(issues: &[IssueState], total_issues: Option<usize>) -> Gaps {
     out
 }
 
+fn missing_of(issues: &[IssueState]) -> Vec<MissingIssue> {
+    issues
+        .iter()
+        .filter(|i| wantable(i, Include::default()))
+        .map(row)
+        .collect()
+}
+
+fn status_counts(issues: &[IssueState]) -> Vec<StatusCount> {
+    let statuses: Vec<String> = issues.iter().map(status_of).collect();
+    counts(statuses.iter().map(String::as_str))
+}
+
+pub fn audit_annuals(annuals: &[IssueState]) -> AnnualAudit {
+    let missing = missing_of(annuals);
+    AnnualAudit {
+        total_annuals: annuals.len(),
+        by_status: status_counts(annuals),
+        no_id: missing.iter().filter(|m| m.issue_id.is_none()).count(),
+        missing,
+        in_flight: with_status(annuals, SNATCHED),
+        ignored: with_status(annuals, IGNORED),
+    }
+}
+
 pub fn audit_series(
     comic_id: &str,
     series: Option<String>,
     total_issues: Option<usize>,
     issues: &[IssueState],
+    annuals: &[IssueState],
 ) -> SeriesAudit {
-    let statuses: Vec<String> = issues.iter().map(status_of).collect();
-    let missing: Vec<MissingIssue> = issues
-        .iter()
-        .filter(|i| wantable(i, Include::default()))
-        .map(row)
-        .collect();
+    let missing = missing_of(issues);
     let gaps = gaps(issues, total_issues);
+    let annuals = audit_annuals(annuals);
     SeriesAudit {
         comic_id: comic_id.to_string(),
         series,
         total_issues: issues.len(),
-        by_status: counts(statuses.iter().map(String::as_str)),
-        complete: missing.is_empty() && gaps.missing == 0,
+        by_status: status_counts(issues),
+        complete: missing.is_empty() && gaps.missing == 0 && annuals.missing.is_empty(),
         no_id: missing.iter().filter(|m| m.issue_id.is_none()).count(),
         missing,
         in_flight: with_status(issues, SNATCHED),
         ignored: with_status(issues, IGNORED),
         gaps,
+        annuals,
     }
 }
 
@@ -326,7 +381,10 @@ pub async fn audit_index(
     let audits: Vec<SeriesAudit> = read
         .comics
         .iter()
-        .map(|((id, n, total), issues)| audit_series(id, n.clone(), *total, issues))
+        .map(|c| {
+            let (id, n, total) = &c.target;
+            audit_series(id, n.clone(), *total, &c.issues, &c.annuals)
+        })
         .collect();
     Ok(build_audit(name, audits, read.errors))
 }
@@ -344,6 +402,10 @@ pub fn build_audit(name: &str, series: Vec<SeriesAudit>, errors: Vec<SeriesError
         in_flight_issues: series.iter().map(|s| s.in_flight.len()).sum(),
         ignored_issues: series.iter().map(|s| s.ignored.len()).sum(),
         no_id_issues: series.iter().map(|s| s.no_id).sum(),
+        missing_annuals: series.iter().map(|s| s.annuals.missing.len()).sum(),
+        in_flight_annuals: series.iter().map(|s| s.annuals.in_flight.len()).sum(),
+        ignored_annuals: series.iter().map(|s| s.annuals.ignored.len()).sum(),
+        no_id_annuals: series.iter().map(|s| s.annuals.no_id).sum(),
         gaps: series.iter().map(|s| s.gaps.missing).sum(),
         renumbered_or_sparse: series
             .iter()
@@ -437,21 +499,32 @@ pub async fn want(
         bail!("limit must be at least 1");
     }
     let read = read(m, series).await?;
+    let ranged = from.is_some() || to.is_some();
     let mut picked = Vec::new();
-    let mut no_id = Vec::new();
-    for ((comic_id, series, _), issues) in &read.comics {
-        for i in pick(issues, from, to, include) {
-            match i.id.clone() {
-                Some(id) => picked.push((comic_id, series, i, id)),
-                None => no_id.push((comic_id, series, i)),
+    let mut unqueueable = Vec::new();
+    for c in &read.comics {
+        let (comic_id, series, _) = &c.target;
+        let issues = pick(&c.issues, from, to, include).map(|i| (i, false));
+        // Annuals number their own sequence, so a range over the series' issue numbers excludes them.
+        let annuals = c
+            .annuals
+            .iter()
+            .filter(|i| !ranged && wantable(i, include))
+            .map(|i| (i, true));
+        for (i, annual) in issues.chain(annuals) {
+            match (i.id.clone(), annual && i.number.is_none()) {
+                (Some(_), true) => unqueueable.push((comic_id, series, i, annual, NO_NUMBER)),
+                (Some(id), false) => picked.push((comic_id, series, i, annual, id)),
+                (None, _) => unqueueable.push((comic_id, series, i, annual, NO_ID)),
             }
         }
     }
     let unranged = read
         .comics
         .iter()
-        .flat_map(|((comic_id, series, _), issues)| {
-            unranged(issues, from, to, include).map(move |i| UnrangedIssue {
+        .flat_map(|c| {
+            let (comic_id, series, _) = &c.target;
+            unranged(&c.issues, from, to, include).map(move |i| UnrangedIssue {
                 comic_id: comic_id.clone(),
                 series: series.clone(),
                 issue_number: i.number.clone(),
@@ -461,14 +534,21 @@ pub async fn want(
         .collect();
     let wantable = picked.len();
     let mut rows = Vec::new();
-    for (n, (comic_id, series, i, issue_id)) in picked.into_iter().take(limit).enumerate() {
+    for (n, (comic_id, series, i, annual, issue_id)) in picked.into_iter().take(limit).enumerate() {
         let (search_requested, error) = match execute {
             true => {
-                // Each queueIssue is an indexer search; back-to-back calls trip indexer rate limits.
+                // Each queue is an indexer search; back-to-back calls trip indexer rate limits.
                 if n > 0 && !pace.is_zero() {
                     plugin_toolkit::time::sleep(pace).await;
                 }
-                match m.queue_issue(&issue_id).await {
+                let sent = match (annual, i.number.as_deref()) {
+                    (true, Some(number)) => {
+                        m.queue_annual(comic_id, &issue_id, number, series.as_deref())
+                            .await
+                    }
+                    _ => m.queue_issue(&issue_id).await,
+                };
+                match sent {
                     Ok(()) => (true, None),
                     Err(e) => (false, Some(format!("{e:#}"))),
                 }
@@ -480,21 +560,27 @@ pub async fn want(
             series: series.clone(),
             issue_id: Some(issue_id),
             issue_number: i.number.clone(),
+            annual,
             previous_status: status_of(i),
             search_requested,
             error,
         });
     }
     let selected = rows.len();
-    rows.extend(no_id.into_iter().map(|(comic_id, series, i)| WantRow {
-        comic_id: comic_id.clone(),
-        series: series.clone(),
-        issue_id: None,
-        issue_number: i.number.clone(),
-        previous_status: status_of(i),
-        search_requested: false,
-        error: Some(NO_ID.to_string()),
-    }));
+    rows.extend(
+        unqueueable
+            .into_iter()
+            .map(|(comic_id, series, i, annual, why)| WantRow {
+                comic_id: comic_id.clone(),
+                series: series.clone(),
+                issue_id: i.id.clone(),
+                issue_number: i.number.clone(),
+                annual,
+                previous_status: status_of(i),
+                search_requested: false,
+                error: Some(why.to_string()),
+            }),
+    );
     Ok(WantReport {
         name: name.to_string(),
         dry_run: !execute,
@@ -697,6 +783,7 @@ mod tests {
                 issue("5", "5", "Ignored"),
                 issue("6", "6", "Snatched"),
             ],
+            &[],
         );
         assert_eq!(a.total_issues, 6);
         assert!(!a.complete);
@@ -720,6 +807,7 @@ mod tests {
                 issue("2", "2", "Snatched"),
                 issue("3", "3", "Ignored"),
             ],
+            &[],
         );
         assert!(held.complete);
         assert!(held.missing.is_empty());
@@ -731,7 +819,7 @@ mod tests {
                 .count,
             1
         );
-        let full = audit_series("1", None, None, &[issue("1", "1", "Downloaded")]);
+        let full = audit_series("1", None, None, &[issue("1", "1", "Downloaded")], &[]);
         assert!(full.complete);
     }
 
@@ -1131,6 +1219,189 @@ mod tests {
             assert_eq!(r.no_id_issues, 1);
             assert_eq!(r.series[0].no_id, 1);
             assert_eq!(r.missing_issues, 2);
+        })
+    }
+
+    async fn series_with_annuals(server: &MockServer) {
+        Mock::given(method("GET"))
+            .and(path("/api"))
+            .and(query_param("cmd", "getIndex"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "success": true, "data": [{"id": "500", "name": "Saga"}]
+            })))
+            .mount(server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api"))
+            .and(query_param("cmd", "getComic"))
+            .and(query_param("id", "500"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "success": true, "data": {"comic": [{"id": "500"}], "issues": [
+                    {"id": "1", "number": "1", "status": "Downloaded"},
+                    {"id": "2", "number": "2", "status": "Skipped"}
+                ], "annuals": [
+                    {"id": "9001", "number": "1", "status": "Downloaded"},
+                    {"id": "9005", "number": "5", "status": "Skipped"},
+                    {"id": "9006", "number": "6", "status": "Snatched"},
+                    {"number": "7", "status": "Wanted"}
+                ]}
+            })))
+            .mount(server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/queueit"))
+            .and(query_param("mode", "want_ann"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(server)
+            .await;
+    }
+
+    async fn annuals_queued(server: &MockServer) -> Vec<(String, String, String)> {
+        let param = |r: &crate::mock::Request, k: &str| {
+            r.url
+                .query_pairs()
+                .find(|(n, _)| n == k)
+                .map(|(_, v)| v.to_string())
+                .unwrap_or_default()
+        };
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|r| r.url.path() == "/queueit")
+            .map(|r| {
+                (
+                    param(r, "ComicID"),
+                    param(r, "IssueID"),
+                    param(r, "ComicIssue"),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn audit_reports_missing_annuals_apart_from_issues() {
+        crate::mock::run(async {
+            let server = MockServer::start().await;
+            series_with_annuals(&server).await;
+            let r = audit("m", &client(&server), None).await.unwrap();
+            let s = &r.series[0];
+            assert_eq!(s.total_issues, 2);
+            assert_eq!(s.gaps, Gaps::default());
+            assert_eq!(s.annuals.total_annuals, 4);
+            assert_eq!(
+                s.annuals
+                    .missing
+                    .iter()
+                    .map(|m| m.issue_number.as_deref().unwrap())
+                    .collect::<Vec<_>>(),
+                ["5", "7"]
+            );
+            assert_eq!(s.annuals.in_flight[0].issue_id.as_deref(), Some("9006"));
+            assert_eq!(s.annuals.no_id, 1);
+            assert_eq!(
+                (
+                    r.missing_issues,
+                    r.missing_annuals,
+                    r.in_flight_annuals,
+                    r.no_id_annuals
+                ),
+                (1, 2, 1, 1)
+            );
+            let annuals_only = audit_series("1", None, None, &[], &[issue("a", "1", "Wanted")]);
+            assert!(!annuals_only.complete);
+        })
+    }
+
+    #[test]
+    fn want_queues_annuals_through_the_annual_route() {
+        crate::mock::run(async {
+            let server = MockServer::start().await;
+            series_with_annuals(&server).await;
+            queue_ok(&server).await;
+            let r = want(
+                "m",
+                &client(&server),
+                Some("500"),
+                false,
+                None,
+                None,
+                Include::default(),
+                100,
+                Duration::ZERO,
+                true,
+            )
+            .await
+            .unwrap();
+            assert_eq!((r.wantable, r.queued, r.failed), (2, 2, 1));
+            assert_eq!(queued(&server).await, vec!["2"]);
+            assert_eq!(
+                annuals_queued(&server).await,
+                vec![("500".into(), "9005".into(), "5".into())]
+            );
+            let ann = r
+                .issues
+                .iter()
+                .find(|i| i.issue_id.as_deref() == Some("9005"))
+                .unwrap();
+            assert!(ann.annual && ann.search_requested);
+            assert!(!r.issues[0].annual);
+            let idless = r.issues.iter().find(|i| i.issue_id.is_none()).unwrap();
+            assert!(idless.annual);
+            assert_eq!(idless.error.as_deref(), Some(NO_ID));
+            assert!(r
+                .issues
+                .iter()
+                .all(|i| i.issue_id.as_deref() != Some("9006")));
+        })
+    }
+
+    #[test]
+    fn annuals_share_the_limit_and_honour_include() {
+        crate::mock::run(async {
+            let server = MockServer::start().await;
+            series_with_annuals(&server).await;
+            let r = want(
+                "m",
+                &client(&server),
+                Some("500"),
+                false,
+                None,
+                None,
+                Include {
+                    snatched: true,
+                    ignored: false,
+                },
+                2,
+                Duration::ZERO,
+                false,
+            )
+            .await
+            .unwrap();
+            assert_eq!((r.wantable, r.selected, r.remaining), (3, 2, 1));
+            assert_eq!(
+                r.issues[..2]
+                    .iter()
+                    .map(|i| (i.issue_id.as_deref().unwrap(), i.annual))
+                    .collect::<Vec<_>>(),
+                [("2", false), ("9005", true)]
+            );
+            let ranged = want(
+                "m",
+                &client(&server),
+                Some("500"),
+                false,
+                Some("1"),
+                None,
+                Include::default(),
+                100,
+                Duration::ZERO,
+                false,
+            )
+            .await
+            .unwrap();
+            assert!(ranged.issues.iter().all(|i| !i.annual));
         })
     }
 }
