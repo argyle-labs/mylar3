@@ -939,6 +939,47 @@ mod tests {
     }
 
     #[test]
+    fn add_paces_between_queues_across_series_but_not_before_the_first() {
+        crate::mock::run_paused(async {
+            let server = MockServer::start().await;
+            reply(
+                &server,
+                "getIndex",
+                None,
+                ok(json!([{"id": "2"}, {"id": "3"}])),
+            )
+            .await;
+            reply(&server, "getComic", Some("2"), issues(2, Some(2))).await;
+            reply(&server, "getComic", Some("3"), issues(1, Some(1))).await;
+            reply(
+                &server,
+                "queueIssue",
+                None,
+                ResponseTemplate::new(200).set_body_string("OK"),
+            )
+            .await;
+            let pace = Duration::from_secs(30);
+            let start = tokio::time::Instant::now();
+            let r = add(
+                "m",
+                &client(&server),
+                &["2".into(), "3".into()],
+                true,
+                true,
+                FAST,
+                Budget::new(100, pace),
+                Include::default(),
+                5,
+                &NEVER,
+            )
+            .await
+            .unwrap();
+            assert_eq!(r.queued, 3);
+            assert_eq!(start.elapsed(), pace * 2);
+        })
+    }
+
+    #[test]
     fn add_without_want_sends_nothing_for_a_listed_series() {
         crate::mock::run(async {
             let server = MockServer::start().await;
