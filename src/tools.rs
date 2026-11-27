@@ -1,4 +1,5 @@
 use plugin_toolkit::prelude::*;
+use plugin_toolkit::time;
 
 use crate::acquisition::{ClientProvider, ResolvedDownloadClient};
 use crate::api::Mylar;
@@ -494,6 +495,22 @@ pub struct SeriesAddArgs {
     #[arg(long)]
     #[serde(default)]
     pub include_ignored: bool,
+    /// New (not yet listed) series to add this run; extra new ids are reported `pending` for a re-run.
+    #[arg(long, default_value_t = default_max_new())]
+    #[serde(default = "default_max_new")]
+    pub max_new: usize,
+    /// Seconds this run may spend waiting on imports and searches (default 1200, at most 3000); ids left when it is reached are reported `pending`.
+    #[arg(long, default_value_t = watchlist::DEFAULT_DEADLINE_SECS)]
+    #[serde(default = "default_deadline_secs")]
+    pub deadline_secs: u64,
+}
+
+fn default_max_new() -> usize {
+    5
+}
+
+fn default_deadline_secs() -> u64 {
+    watchlist::DEFAULT_DEADLINE_SECS
 }
 
 fn default_true() -> bool {
@@ -515,7 +532,7 @@ fn want_pace(pace_ms: u64) -> std::time::Duration {
     std::time::Duration::from_millis(pace_ms.max(MIN_WANT_PACE_MS))
 }
 
-/// Add series to Mylar's watchlist by ComicVine id, skipping ones already on it, then want their issues; series errors and refused issues are counted apart.
+/// Add series to Mylar's watchlist by ComicVine id, skipping ones already on it, then want their issues; series errors and refused issues are counted apart, and work cut off by `max_new`, the search limit or the run deadline is reported `pending` for a re-run.
 #[orca_tool(
     domain = "mylar3",
     verb = "series.add",
@@ -538,6 +555,8 @@ async fn mylar3_series_add(args: SeriesAddArgs, ctx: &ToolCtx) -> Result<AddRepo
             snatched: args.include_snatched,
             ignored: args.include_ignored,
         },
+        args.max_new,
+        &time::Deadline::after(watchlist::run_deadline(args.deadline_secs)),
     )
     .await
 }
@@ -825,6 +844,8 @@ mod tests {
                 pace_ms: 0,
                 include_snatched: false,
                 include_ignored: false,
+                max_new: 5,
+                deadline_secs: 60,
             };
             let err = mylar3_series_add(args, &dry_ctx(role, dry_run))
                 .await

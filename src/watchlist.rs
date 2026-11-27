@@ -54,6 +54,8 @@ pub struct AddRow {
     /// Unowned issues left unqueued by the run limit; re-run `series.add` to queue them.
     pub remaining: Option<usize>,
     pub error: Option<String>,
+    /// Work left for a re-run: not attempted past `max_new`, want deferred, or run deadline reached.
+    pub pending: Option<String>,
 }
 
 #[orca_struct]
@@ -75,6 +77,8 @@ pub struct AddReport {
     pub remaining: usize,
     /// Series whose counts are unknown until added (dry run only).
     pub unknown: usize,
+    /// Series rows with work left for a re-run (`pending`).
+    pub pending: usize,
     pub series: Vec<AddRow>,
 }
 
@@ -188,19 +192,50 @@ fn total(comic: &ComicIssues) -> Option<usize> {
     text(&comic.comic.first()?.total_issues)?.parse().ok()
 }
 
+/// Default overall `series.add` run time; orca kills an invoke at `ORCA_PLUGIN_MAX_INVOKE_SECS` (3600s by default) and the report is lost.
+pub const DEFAULT_DEADLINE_SECS: u64 = 20 * 60;
+pub const MAX_DEADLINE_SECS: u64 = 50 * 60;
+
+pub fn run_deadline(secs: u64) -> Duration {
+    Duration::from_secs(secs.clamp(1, MAX_DEADLINE_SECS))
+}
+
+/// The run deadline, injectable because `time::Deadline` reads the real clock.
+pub trait Expiry: Sync {
+    fn expired(&self) -> bool;
+}
+
+impl Expiry for time::Deadline {
+    fn expired(&self) -> bool {
+        self.reached()
+    }
+}
+
+const DEADLINE_HIT: &str =
+    "incomplete: run deadline reached; re-run mylar3.series.add with the same ids to continue";
+
 /// `addComic` returns before the import finishes, so a single read can see a partial list.
-/// Returns the last read and whether the issue count settled within the poll budget.
-async fn imported(m: &Mylar, comic_id: &str, poll: Poll) -> Result<(ComicIssues, bool)> {
+/// Returns the last read and whether the issue count settled within the poll budget,
+/// or `None` once the run deadline is reached.
+async fn imported(
+    m: &Mylar,
+    comic_id: &str,
+    poll: Poll,
+    deadline: &dyn Expiry,
+) -> Result<Option<(ComicIssues, bool)>> {
     let mut last = None;
     let mut attempt = 1;
     loop {
         let comic = m.comic(comic_id).await?;
         let n = comic.issues.len();
         if n > 0 && (total(&comic).is_some_and(|t| n >= t) || last == Some(n)) {
-            return Ok((comic, true));
+            return Ok(Some((comic, true)));
         }
         if attempt >= poll.attempts {
-            return Ok((comic, false));
+            return Ok(Some((comic, false)));
+        }
+        if deadline.expired() {
+            return Ok(None);
         }
         last = Some(n);
         attempt += 1;
@@ -209,14 +244,18 @@ async fn imported(m: &Mylar, comic_id: &str, poll: Poll) -> Result<(ComicIssues,
 }
 
 /// `addComic` only queues the add, so success means nothing until the series shows up in `getIndex`.
-async fn listed(m: &Mylar, comic_id: &str, poll: Poll) -> Result<()> {
+/// `Ok(false)` once the run deadline is reached first.
+async fn listed(m: &Mylar, comic_id: &str, poll: Poll, deadline: &dyn Expiry) -> Result<bool> {
     for attempt in 1..=poll.attempts {
         if m.index()
             .await?
             .iter()
             .any(|s| s.id.as_deref().map(canonical).as_deref() == Some(comic_id))
         {
-            return Ok(());
+            return Ok(true);
+        }
+        if deadline.expired() {
+            return Ok(false);
         }
         if attempt < poll.attempts {
             time::sleep(poll.interval).await;
@@ -256,14 +295,14 @@ fn unowned(comic: &ComicIssues, include: Include) -> impl Iterator<Item = (&Issu
 }
 
 async fn want_issues(
+    comic: ComicIssues,
+    settled: bool,
     m: &Mylar,
-    comic_id: &str,
-    poll: Poll,
     budget: &mut Budget,
     include: Include,
+    deadline: &dyn Expiry,
     row: &mut AddRow,
 ) -> Result<()> {
-    let (comic, settled) = imported(m, comic_id, poll).await?;
     row.series = comic.comic.first().and_then(|c| c.name.clone());
     let loaded = comic.issues.len();
     let expected = total(&comic);
@@ -272,7 +311,13 @@ async fn want_issues(
     row.wantable = Some(picked.len());
     row.selected = Some(selected);
     row.remaining = Some(picked.len() - selected);
-    for (i, issue_id) in picked.into_iter().take(selected) {
+    for (queued, (i, issue_id)) in picked.into_iter().take(selected).enumerate() {
+        if deadline.expired() {
+            row.selected = Some(queued);
+            row.remaining = Some(row.wantable.unwrap_or(0) - queued);
+            row.pending = Some(DEADLINE_HIT.into());
+            return Ok(());
+        }
         // Each queueIssue is an indexer search; back-to-back calls trip indexer rate limits.
         if budget.used > 0 && !budget.pace.is_zero() {
             time::sleep(budget.pace).await;
@@ -315,6 +360,8 @@ pub async fn add(
     poll: Poll,
     mut budget: Budget,
     include: Include,
+    max_new: usize,
+    deadline: &dyn Expiry,
 ) -> Result<AddReport> {
     let ids = comic_ids(ids)?;
     if budget.limit == 0 {
@@ -327,6 +374,7 @@ pub async fn add(
         .filter_map(|s| s.id.as_deref().map(canonical))
         .collect();
     let mut rows = Vec::new();
+    let mut new = 0;
     for id in ids {
         let mut row = AddRow {
             already_listed: on_list.contains(&id),
@@ -338,23 +386,21 @@ pub async fn add(
             selected: None,
             remaining: None,
             error: None,
+            pending: None,
         };
         if execute {
-            if !row.already_listed {
-                let confirmed = match m.add_comic(&row.comic_id).await {
-                    Ok(()) => listed(m, &row.comic_id, poll).await,
-                    Err(e) => Err(e),
-                };
-                match confirmed {
-                    Ok(()) => row.added = true,
-                    Err(e) => row.error = Some(format!("{e:#}")),
-                }
+            if !row.already_listed && new >= max_new {
+                row.pending = Some(format!(
+                    "not attempted: max_new {max_new} new series per run reached; re-run \
+                     mylar3.series.add with the same ids to add it"
+                ));
+            } else if deadline.expired() {
+                row.pending = Some(DEADLINE_HIT.into());
+            } else {
+                add_and_want(m, poll, &mut budget, include, want, deadline, &mut row).await;
             }
-            if want && row.error.is_none() {
-                let id = row.comic_id.clone();
-                if let Err(e) = want_issues(m, &id, poll, &mut budget, include, &mut row).await {
-                    row.error = Some(format!("{e:#}"));
-                }
+            if !row.already_listed && row.pending.as_deref() != Some(DEADLINE_HIT) {
+                new += 1;
             }
         } else if want && row.already_listed {
             match m.comic(&row.comic_id).await {
@@ -375,6 +421,64 @@ pub async fn add(
     Ok(build(name, rows, want, execute))
 }
 
+async fn add_and_want(
+    m: &Mylar,
+    poll: Poll,
+    budget: &mut Budget,
+    include: Include,
+    want: bool,
+    deadline: &dyn Expiry,
+    row: &mut AddRow,
+) {
+    if !row.already_listed {
+        let confirmed = match m.add_comic(&row.comic_id).await {
+            Ok(()) => listed(m, &row.comic_id, poll, deadline).await,
+            Err(e) => Err(e),
+        };
+        match confirmed {
+            Ok(true) => row.added = true,
+            Ok(false) => {
+                row.pending = Some(DEADLINE_HIT.into());
+                return;
+            }
+            Err(e) => {
+                row.error = Some(format!("{e:#}"));
+                return;
+            }
+        }
+    }
+    if !want {
+        return;
+    }
+    if row.added && budget.take(1) == 0 {
+        row.pending = Some(
+            "want deferred: this run's search limit is used up; re-run mylar3.series.add with \
+             the same id to queue its issues"
+                .into(),
+        );
+        return;
+    }
+    // A listed series was imported on an earlier run, so one read is the whole list.
+    let read = if row.already_listed {
+        m.comic(&row.comic_id).await.map(|c| Some((c, true)))
+    } else {
+        imported(m, &row.comic_id, poll, deadline).await
+    };
+    let result = match read {
+        Ok(Some((comic, settled))) => {
+            want_issues(comic, settled, m, budget, include, deadline, row).await
+        }
+        Ok(None) => {
+            row.pending = Some(DEADLINE_HIT.into());
+            Ok(())
+        }
+        Err(e) => Err(e),
+    };
+    if let Err(e) = result {
+        row.error = Some(format!("{e:#}"));
+    }
+}
+
 pub fn build(name: &str, series: Vec<AddRow>, want: bool, execute: bool) -> AddReport {
     let issues = || series.iter().flat_map(|s| &s.issues);
     AddReport {
@@ -392,6 +496,7 @@ pub fn build(name: &str, series: Vec<AddRow>, want: bool, execute: bool) -> AddR
             .iter()
             .filter(|s| want && s.wantable.is_none() && s.error.is_none())
             .count(),
+        pending: series.iter().filter(|s| s.pending.is_some()).count(),
         series,
     }
 }
@@ -402,6 +507,7 @@ mod tests {
     use crate::mock::matchers::{method, path, query_param};
     use crate::mock::{Mock, MockServer, ResponseTemplate};
     use plugin_toolkit::serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn client(server: &MockServer) -> Mylar {
         Mylar::new(&server.uri(), "KEY", None)
@@ -436,6 +542,30 @@ mod tests {
     const FAST: Poll = Poll {
         interval: Duration::ZERO,
         attempts: 5,
+    };
+
+    /// Reports unexpired for the first `after` checks, expired from then on.
+    struct Checks {
+        after: usize,
+        seen: AtomicUsize,
+    }
+
+    impl Expiry for Checks {
+        fn expired(&self) -> bool {
+            self.seen.fetch_add(1, Ordering::SeqCst) >= self.after
+        }
+    }
+
+    fn expires_after(after: usize) -> Checks {
+        Checks {
+            after,
+            seen: AtomicUsize::new(0),
+        }
+    }
+
+    static NEVER: Checks = Checks {
+        after: usize::MAX,
+        seen: AtomicUsize::new(0),
     };
 
     fn cmds(reqs: &[crate::mock::Request]) -> Vec<String> {
@@ -520,6 +650,8 @@ mod tests {
                 FAST,
                 Budget::new(100, Duration::ZERO),
                 Include::default(),
+                5,
+                &NEVER,
             )
             .await
             .unwrap();
@@ -632,6 +764,8 @@ mod tests {
                 FAST,
                 Budget::new(100, Duration::ZERO),
                 Include::default(),
+                5,
+                &NEVER,
             )
             .await
             .unwrap();
@@ -671,6 +805,8 @@ mod tests {
                 FAST,
                 Budget::new(100, Duration::ZERO),
                 Include::default(),
+                5,
+                &NEVER,
             )
             .await
             .unwrap();
@@ -699,6 +835,8 @@ mod tests {
                 FAST,
                 Budget::new(100, Duration::ZERO),
                 Include::default(),
+                5,
+                &NEVER,
             )
             .await
             .unwrap();
@@ -723,6 +861,8 @@ mod tests {
                 FAST,
                 Budget::new(100, Duration::ZERO),
                 Include::default(),
+                5,
+                &NEVER,
             )
             .await
             .unwrap();
@@ -757,6 +897,8 @@ mod tests {
                 FAST,
                 Budget::new(100, Duration::ZERO),
                 Include::default(),
+                5,
+                &NEVER,
             )
             .await
             .unwrap();
@@ -789,6 +931,8 @@ mod tests {
                 FAST,
                 Budget::new(100, Duration::ZERO),
                 Include::default(),
+                5,
+                &NEVER,
             )
             .await
             .unwrap();
@@ -820,6 +964,8 @@ mod tests {
                 FAST,
                 Budget::new(100, Duration::ZERO),
                 Include::default(),
+                5,
+                &NEVER,
             )
             .await
             .unwrap();
@@ -847,6 +993,7 @@ mod tests {
             selected: None,
             remaining: None,
             error: error.map(Into::into),
+            pending: None,
         };
         let r = build(
             "m",
@@ -918,6 +1065,8 @@ mod tests {
                 FAST,
                 Budget::new(100, Duration::ZERO),
                 Include::default(),
+                5,
+                &NEVER,
             )
             .await
             .unwrap();
@@ -945,6 +1094,8 @@ mod tests {
                 FAST,
                 Budget::new(100, Duration::ZERO),
                 Include::default(),
+                5,
+                &NEVER,
             )
             .await
             .unwrap();
@@ -976,6 +1127,8 @@ mod tests {
                 FAST,
                 Budget::new(100, Duration::ZERO),
                 Include::default(),
+                5,
+                &NEVER,
             )
             .await
             .unwrap();
@@ -1008,6 +1161,8 @@ mod tests {
                 FAST,
                 Budget::new(2, Duration::ZERO),
                 Include::default(),
+                5,
+                &NEVER,
             )
             .await
             .unwrap();
@@ -1050,6 +1205,8 @@ mod tests {
                 FAST,
                 Budget::new(4, Duration::ZERO),
                 Include::default(),
+                5,
+                &NEVER,
             )
             .await
             .unwrap();
@@ -1083,6 +1240,8 @@ mod tests {
                 FAST,
                 Budget::new(0, Duration::ZERO),
                 Include::default(),
+                5,
+                &NEVER,
             )
             .await
             .unwrap_err()
@@ -1127,6 +1286,8 @@ mod tests {
             FAST,
             Budget::new(100, Duration::ZERO),
             include,
+            5,
+            &NEVER,
         )
         .await
         .unwrap();
@@ -1171,6 +1332,173 @@ mod tests {
             assert_eq!(
                 queued_by_status(include).await,
                 vec!["20", "21", "22", "24"]
+            );
+        })
+    }
+
+    #[test]
+    fn deadline_stops_polling_and_reports_the_rest_incomplete() {
+        crate::mock::run(async {
+            let server = MockServer::start().await;
+            reply(&server, "getIndex", None, ok(json!([]))).await;
+            reply(&server, "addComic", None, ok(json!("added"))).await;
+            let r = add(
+                "m",
+                &client(&server),
+                &["2".into(), "3".into()],
+                true,
+                true,
+                FAST,
+                Budget::new(100, Duration::ZERO),
+                Include::default(),
+                5,
+                &expires_after(2),
+            )
+            .await
+            .unwrap();
+            assert_eq!((r.added, r.series_failed, r.pending), (0, 0, 2));
+            for s in &r.series {
+                let p = s.pending.as_deref().unwrap();
+                assert!(p.contains("run deadline reached; re-run"), "{p}");
+            }
+            let sent = cmds(&server.received_requests().await.unwrap());
+            assert_eq!(sent, vec!["getIndex", "addComic", "getIndex", "getIndex"]);
+        })
+    }
+
+    #[test]
+    fn deadline_during_import_wait_defers_without_failing() {
+        crate::mock::run(async {
+            let server = MockServer::start().await;
+            added(&server).await;
+            reply(&server, "getComic", None, issues(0, None)).await;
+            let r = add(
+                "m",
+                &client(&server),
+                &["2".into()],
+                true,
+                true,
+                FAST,
+                Budget::new(100, Duration::ZERO),
+                Include::default(),
+                5,
+                &expires_after(2),
+            )
+            .await
+            .unwrap();
+            assert_eq!((r.added, r.series_failed, r.pending), (1, 0, 1));
+            let sent = cmds(&server.received_requests().await.unwrap());
+            assert_eq!(sent.iter().filter(|c| *c == "getComic").count(), 2);
+        })
+    }
+
+    #[test]
+    fn exhausted_budget_skips_the_import_wait() {
+        crate::mock::run(async {
+            let server = MockServer::start().await;
+            index_then(
+                &server,
+                json!([{"id": "1"}]),
+                json!([{"id": "1"}, {"id": "2"}]),
+            )
+            .await;
+            reply(&server, "addComic", Some("2"), ok(json!("added"))).await;
+            reply(&server, "getComic", Some("1"), issues(3, Some(3))).await;
+            reply(
+                &server,
+                "queueIssue",
+                None,
+                ResponseTemplate::new(200).set_body_string("OK"),
+            )
+            .await;
+            let r = add(
+                "m",
+                &client(&server),
+                &["1".into(), "2".into()],
+                true,
+                true,
+                FAST,
+                Budget::new(3, Duration::ZERO),
+                Include::default(),
+                5,
+                &NEVER,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                (r.added, r.queued, r.series_failed, r.pending),
+                (1, 3, 0, 1)
+            );
+            let p = r.series[1].pending.as_deref().unwrap();
+            assert!(p.contains("want deferred"), "{p}");
+            let sent = cmds(&server.received_requests().await.unwrap());
+            assert_eq!(sent.iter().filter(|c| *c == "getComic").count(), 1);
+        })
+    }
+
+    #[test]
+    fn max_new_caps_attempted_adds() {
+        crate::mock::run(async {
+            let server = MockServer::start().await;
+            index_then(&server, json!([]), json!([{"id": "2"}, {"id": "3"}])).await;
+            reply(&server, "addComic", None, ok(json!("added"))).await;
+            let r = add(
+                "m",
+                &client(&server),
+                &["2".into(), "3".into(), "4".into()],
+                false,
+                true,
+                FAST,
+                Budget::new(100, Duration::ZERO),
+                Include::default(),
+                2,
+                &NEVER,
+            )
+            .await
+            .unwrap();
+            assert_eq!((r.added, r.pending, r.series_failed), (2, 1, 0));
+            let p = r.series[2].pending.as_deref().unwrap();
+            assert!(p.contains("not attempted: max_new 2"), "{p}");
+            let sent = cmds(&server.received_requests().await.unwrap());
+            assert_eq!(sent.iter().filter(|c| *c == "addComic").count(), 2);
+        })
+    }
+
+    #[test]
+    fn listed_series_is_read_once() {
+        crate::mock::run(async {
+            let server = MockServer::start().await;
+            reply(&server, "getIndex", None, ok(json!([{"id": "2"}]))).await;
+            reply(&server, "getComic", None, issues(2, None)).await;
+            reply(
+                &server,
+                "queueIssue",
+                None,
+                ResponseTemplate::new(200).set_body_string("OK"),
+            )
+            .await;
+            let r = add(
+                "m",
+                &client(&server),
+                &["2".into()],
+                true,
+                true,
+                Poll {
+                    interval: Duration::from_secs(3600),
+                    attempts: 5,
+                },
+                Budget::new(100, Duration::ZERO),
+                Include::default(),
+                5,
+                &NEVER,
+            )
+            .await
+            .unwrap();
+            assert_eq!((r.queued, r.series_failed), (2, 0));
+            let sent = cmds(&server.received_requests().await.unwrap());
+            assert_eq!(
+                sent,
+                vec!["getIndex", "getComic", "queueIssue", "queueIssue"]
             );
         })
     }
