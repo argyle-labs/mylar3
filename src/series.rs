@@ -1,6 +1,11 @@
-use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
+use std::collections::BTreeMap;
 
+use plugin_toolkit::media::{
+    self, reconcile_series, sequence_gaps, AddRequest, Budget, Collection, ExternalId, GapPolicy,
+    LibraryEntry, LibraryServer, LibraryState, MediaCapability, MediaError, MediaIdentity,
+    MediaMutation, MediaType, Metadata, QualityPolicy, ReleaseRef, RequestState, RequestStatus,
+    Requester, Scope, SearchHit, SeqNumber, SeriesSize, SkipReason, SparsePolicy,
+};
 use plugin_toolkit::prelude::*;
 use plugin_toolkit::reactor;
 
@@ -9,10 +14,6 @@ use crate::issues::{self, Include, IGNORED, SNATCHED};
 
 const READ_CONCURRENCY: usize = 4;
 const MAX_GAP_RANGES: usize = 50;
-const SPARSE_SLACK: i64 = 10;
-const SMALL_SERIES: usize = 10;
-const SMALL_SERIES_SPAN: i64 = 100;
-const MAX_OUTLIERS: usize = 3;
 const NO_ID: &str = "Mylar returned this issue without an IssueID; refresh the series in Mylar";
 const NO_NUMBER: &str = "Mylar returned this annual without a number, which its annual queue needs; refresh the series in Mylar";
 
@@ -270,59 +271,36 @@ fn counts<'a>(statuses: impl Iterator<Item = &'a str>) -> Vec<StatusCount> {
         .collect()
 }
 
+fn range(r: media::NumberRange) -> NumberRange {
+    NumberRange {
+        from: r.from,
+        to: r.to,
+    }
+}
+
 pub fn gaps(issues: &[IssueState], total_issues: Option<usize>) -> Gaps {
-    let whole: BTreeSet<i64> = issues
+    let numbers: Vec<SeqNumber> = issues
         .iter()
         .filter_map(|i| i.number.as_deref()?.trim().parse().ok())
-        .filter(|n| *n >= 0)
+        .map(SeqNumber::whole)
         .collect();
-    let (Some(&lo), Some(&hi)) = (whole.first(), whole.last()) else {
-        return Gaps::default();
+    let size = SeriesSize {
+        entries: issues.len(),
+        expected: total_issues,
     };
-    // A legacy renumbering (1 then 700) or one bad metadata row spans far
-    // more numbers than the series has issues; listing those holes is noise.
-    let count = total_issues.unwrap_or(issues.len()).max(whole.len()) as i64;
-    let limit = 2 * count + SPARSE_SLACK;
-    let mut outliers = Vec::new();
-    let mut whole = whole;
-    if hi - lo + 1 > limit {
-        // A new series with few rows has too little history to call sparse;
-        // only a span this wide signals renumbering.
-        let small =
-            total_issues.is_none() && whole.len() < SMALL_SERIES && hi - lo < SMALL_SERIES_SPAN;
-        let past: Vec<i64> = match total_issues {
-            Some(_) => whole.range(lo + limit..).copied().collect(),
-            None => Vec::new(),
-        };
-        if !past.is_empty() && past.len() <= MAX_OUTLIERS {
-            whole.retain(|n| *n < lo + limit);
-            outliers = past;
-        } else if !small {
-            return Gaps {
-                renumbered_or_sparse: Some(NumberRange { from: lo, to: hi }),
-                ..Gaps::default()
-            };
-        }
-    }
-    let mut out = Gaps {
-        outliers,
-        ..Gaps::default()
+    let policy = GapPolicy {
+        sparse: Some(SparsePolicy::default()),
+        max_ranges: Some(MAX_GAP_RANGES),
+        ..GapPolicy::default()
     };
-    for (&a, &b) in whole.iter().zip(whole.iter().skip(1)) {
-        if b - a < 2 {
-            continue;
-        }
-        out.missing += (b - a - 1) as usize;
-        if out.ranges.len() == MAX_GAP_RANGES {
-            out.truncated = true;
-        } else {
-            out.ranges.push(NumberRange {
-                from: a + 1,
-                to: b - 1,
-            });
-        }
+    let g = sequence_gaps(&numbers, size, &policy);
+    Gaps {
+        ranges: g.missing.into_iter().map(range).collect(),
+        missing: g.missing_count,
+        truncated: g.truncated,
+        renumbered_or_sparse: g.renumbered_or_sparse.map(range),
+        outliers: g.outliers,
     }
-    out
 }
 
 fn missing_of(issues: &[IssueState]) -> Vec<MissingIssue> {
@@ -485,6 +463,177 @@ pub fn unranged(
         .filter(move |i| ranged && wantable(i, include) && issue_number(i).is_none())
 }
 
+struct Pick<'a> {
+    comic_id: &'a str,
+    series: &'a Option<String>,
+    issue: &'a IssueState,
+    annual: bool,
+}
+
+fn identity(n: usize, issue: &IssueState) -> MediaIdentity {
+    MediaIdentity {
+        title: n.to_string(),
+        year: None,
+        external_ids: issue
+            .id
+            .iter()
+            .map(|id| ExternalId {
+                source: "mylar".into(),
+                id: id.clone(),
+            })
+            .collect(),
+        series: None,
+    }
+}
+
+struct Queue<'a> {
+    name: &'a str,
+    m: &'a Mylar,
+    picks: &'a [Pick<'a>],
+    owned: Vec<LibraryEntry>,
+}
+
+impl Queue<'_> {
+    fn pick(&self, id: &MediaIdentity) -> Option<&Pick<'_>> {
+        self.picks.get(id.title.parse::<usize>().ok()?)
+    }
+
+    fn unsupported(&self, cap: MediaCapability) -> MediaError {
+        MediaError::Unsupported(self.name.to_string(), cap)
+    }
+}
+
+#[orca_async]
+impl Requester for Queue<'_> {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    fn media_type(&self) -> MediaType {
+        MediaType::Comics
+    }
+
+    fn unrequestable(&self, id: &MediaIdentity) -> Option<String> {
+        let p = self.pick(id)?;
+        match (&p.issue.id, p.annual && p.issue.number.is_none()) {
+            (None, _) => Some(NO_ID.into()),
+            (Some(_), true) => Some(NO_NUMBER.into()),
+            _ => None,
+        }
+    }
+
+    async fn add(&self, req: &AddRequest) -> Result<RequestStatus, MediaError> {
+        let p = self
+            .pick(&req.identity)
+            .ok_or_else(|| MediaError::NotFound(req.identity.title.clone()))?;
+        let issue_id = p.issue.id.as_deref().unwrap_or_default();
+        let sent = match (p.annual, p.issue.number.as_deref()) {
+            (true, Some(number)) => {
+                self.m
+                    .queue_annual(p.comic_id, issue_id, number, p.series.as_deref())
+                    .await
+            }
+            _ => self.m.queue_issue(issue_id).await,
+        };
+        sent.map_err(|e| MediaError::Other(format!("{e:#}")))?;
+        Ok(RequestStatus {
+            identity: req.identity.clone(),
+            state: RequestState::Searching,
+            active_release: None,
+            detail: None,
+        })
+    }
+
+    async fn search(&self, _: &MediaIdentity) -> Result<Vec<SearchHit>, MediaError> {
+        Err(self.unsupported(MediaCapability::Search))
+    }
+
+    async fn status(&self, _: &MediaIdentity) -> Result<RequestStatus, MediaError> {
+        Err(self.unsupported(MediaCapability::Status))
+    }
+
+    async fn blocklist(
+        &self,
+        _: &MediaIdentity,
+        _: &ReleaseRef,
+    ) -> Result<RequestStatus, MediaError> {
+        Err(self.unsupported(MediaCapability::FixMatch))
+    }
+
+    async fn import_trigger(&self, _: &MediaIdentity) -> Result<MediaMutation, MediaError> {
+        Err(self.unsupported(MediaCapability::Rescan))
+    }
+}
+
+#[orca_async]
+impl LibraryServer for Queue<'_> {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    fn media_type(&self) -> MediaType {
+        MediaType::Comics
+    }
+
+    async fn scan(&self, _: &Scope) -> Result<MediaMutation, MediaError> {
+        Err(self.unsupported(MediaCapability::Rescan))
+    }
+
+    async fn collection_get(&self, _: &str) -> Result<Collection, MediaError> {
+        Err(self.unsupported(MediaCapability::List))
+    }
+
+    async fn collection_set(&self, _: &Collection) -> Result<MediaMutation, MediaError> {
+        Err(self.unsupported(MediaCapability::List))
+    }
+
+    async fn metadata_get(&self, _: &MediaIdentity) -> Result<Metadata, MediaError> {
+        Err(self.unsupported(MediaCapability::FixMatch))
+    }
+
+    async fn metadata_set(&self, _: &Metadata) -> Result<MediaMutation, MediaError> {
+        Err(self.unsupported(MediaCapability::FixMatch))
+    }
+
+    async fn library_state(&self, _: &Scope) -> Result<LibraryState, MediaError> {
+        Ok(LibraryState {
+            item_count: self.owned.len() as u64,
+            items: self.owned.clone(),
+        })
+    }
+}
+
+fn owned(issues: &[IssueState]) -> impl Iterator<Item = LibraryEntry> + '_ {
+    let all = Include {
+        snatched: true,
+        ignored: true,
+    };
+    issues
+        .iter()
+        .filter(move |i| !wantable(i, all))
+        .map(|i| LibraryEntry {
+            identity: MediaIdentity {
+                title: format!("owned {}", i.id.as_deref().unwrap_or_default()),
+                ..identity(0, i)
+            },
+            id: i.id.clone(),
+            editions: Vec::new(),
+        })
+}
+
+fn want_row(p: &Pick<'_>, search_requested: bool, error: Option<String>) -> WantRow {
+    WantRow {
+        comic_id: p.comic_id.to_string(),
+        series: p.series.clone(),
+        issue_id: p.issue.id.clone(),
+        issue_number: p.issue.number.clone(),
+        annual: p.annual,
+        previous_status: status_of(p.issue),
+        search_requested,
+        error,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn want(
     name: &str,
@@ -494,8 +643,7 @@ pub async fn want(
     from: Option<&str>,
     to: Option<&str>,
     include: Include,
-    limit: usize,
-    pace: Duration,
+    budget: &mut Budget,
     execute: bool,
 ) -> Result<WantReport> {
     let series = series.map(str::trim).filter(|s| !s.is_empty());
@@ -506,13 +654,9 @@ pub async fn want(
     }
     let from = parse_bound(from, "from")?;
     let to = parse_bound(to, "to")?;
-    if limit == 0 {
-        bail!("limit must be at least 1");
-    }
     let read = read(m, series).await?;
     let ranged = from.is_some() || to.is_some();
-    let mut picked = Vec::new();
-    let mut unqueueable = Vec::new();
+    let mut picks = Vec::new();
     let mut annuals_excluded = 0;
     for c in &read.comics {
         let (comic_id, series, _) = &c.target;
@@ -523,13 +667,12 @@ pub async fn want(
             annuals_excluded += annuals.clone().count();
         }
         let annuals = annuals.filter(|_| !ranged).map(|i| (i, true));
-        for (i, annual) in issues.chain(annuals) {
-            match (i.id.clone(), annual && i.number.is_none()) {
-                (Some(_), true) => unqueueable.push((comic_id, series, i, annual, NO_NUMBER)),
-                (Some(id), false) => picked.push((comic_id, series, i, annual, id)),
-                (None, _) => unqueueable.push((comic_id, series, i, annual, NO_ID)),
-            }
-        }
+        picks.extend(issues.chain(annuals).map(|(issue, annual)| Pick {
+            comic_id,
+            series,
+            issue,
+            annual,
+        }));
     }
     let unranged = read
         .comics
@@ -544,63 +687,48 @@ pub async fn want(
             })
         })
         .collect();
-    let wantable = picked.len();
+    let expected: Vec<MediaIdentity> = picks
+        .iter()
+        .enumerate()
+        .map(|(n, p)| identity(n, p.issue))
+        .collect();
+    let q = Queue {
+        name,
+        m,
+        picks: &picks,
+        owned: read.comics.iter().flat_map(|c| owned(&c.issues)).collect(),
+    };
+    let out = reconcile_series(
+        &expected,
+        &q,
+        &q,
+        &QualityPolicy::default(),
+        &Scope::All,
+        budget,
+        !execute,
+    )
+    .await?;
     let mut rows = Vec::new();
-    for (n, (comic_id, series, i, annual, issue_id)) in picked.into_iter().take(limit).enumerate() {
-        let (search_requested, error) = match execute {
-            true => {
-                // Each queue is an indexer search; back-to-back calls trip indexer rate limits.
-                if n > 0 && !pace.is_zero() {
-                    plugin_toolkit::time::sleep(pace).await;
-                }
-                let sent = match (annual, i.number.as_deref()) {
-                    (true, Some(number)) => {
-                        m.queue_annual(comic_id, &issue_id, number, series.as_deref())
-                            .await
-                    }
-                    _ => m.queue_issue(&issue_id).await,
-                };
-                match sent {
-                    Ok(()) => (true, None),
-                    Err(e) => (false, Some(format!("{e:#}"))),
-                }
-            }
-            false => (false, None),
+    let mut unqueueable = Vec::new();
+    for a in out.actions {
+        let Some(p) = q.pick(&a.identity) else {
+            continue;
         };
-        rows.push(WantRow {
-            comic_id: comic_id.clone(),
-            series: series.clone(),
-            issue_id: Some(issue_id),
-            issue_number: i.number.clone(),
-            annual,
-            previous_status: status_of(i),
-            search_requested,
-            error,
-        });
+        match a.skipped {
+            None => rows.push(want_row(p, a.sent && a.error.is_none(), a.error)),
+            Some(SkipReason::Unrequestable) => unqueueable.push(want_row(p, false, a.error)),
+            Some(_) => {}
+        }
     }
-    let selected = rows.len();
-    rows.extend(
-        unqueueable
-            .into_iter()
-            .map(|(comic_id, series, i, annual, why)| WantRow {
-                comic_id: comic_id.clone(),
-                series: series.clone(),
-                issue_id: i.id.clone(),
-                issue_number: i.number.clone(),
-                annual,
-                previous_status: status_of(i),
-                search_requested: false,
-                error: Some(why.to_string()),
-            }),
-    );
+    rows.extend(unqueueable);
     Ok(WantReport {
         name: name.to_string(),
         dry_run: !execute,
         queued: rows.iter().filter(|r| r.search_requested).count(),
         failed: rows.iter().filter(|r| r.error.is_some()).count(),
-        wantable,
-        selected,
-        remaining: wantable - selected,
+        wantable: out.selected + out.remaining,
+        selected: out.selected,
+        remaining: out.remaining,
         issues: rows,
         unranged,
         annuals_excluded,
@@ -614,6 +742,19 @@ mod tests {
     use crate::mock::matchers::{method, path, query_param};
     use crate::mock::{Mock, MockServer, ResponseTemplate};
     use plugin_toolkit::serde_json::json;
+    use std::time::Duration;
+
+    fn paced(limit: usize, pace: Duration) -> Budget {
+        let policy = media::SearchPolicy {
+            request_pace_ms: pace.as_millis() as u64,
+            ..media::SearchPolicy::default()
+        };
+        Budget::new(limit, &policy).unwrap()
+    }
+
+    fn budget(limit: usize) -> Budget {
+        paced(limit, Duration::ZERO)
+    }
 
     fn client(server: &MockServer) -> Mylar {
         Mylar::new(&server.uri(), "KEY", None)
@@ -698,68 +839,11 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn gaps_are_missing_whole_numbers_between_the_ends() {
-        let issues = [
-            issue("a", "1", "Downloaded"),
-            issue("b", "3", "Downloaded"),
-            issue("c", "3.5", "Downloaded"),
-            issue("d", "006", "Downloaded"),
-            issue("e", "AU", "Downloaded"),
-        ];
-        let g = gaps(&issues, None);
-        assert_eq!(
-            g.ranges,
-            vec![
-                NumberRange { from: 2, to: 2 },
-                NumberRange { from: 4, to: 5 }
-            ]
-        );
-        assert_eq!(
-            (g.missing, g.truncated, g.renumbered_or_sparse),
-            (3, false, None)
-        );
-        assert_eq!(gaps(&[issue("x", "AU", "Wanted")], None), Gaps::default());
-    }
-
     fn numbered(numbers: impl IntoIterator<Item = i64>) -> Vec<IssueState> {
         numbers
             .into_iter()
             .map(|n| issue(&n.to_string(), &n.to_string(), "Downloaded"))
             .collect()
-    }
-
-    #[test]
-    fn legacy_renumbering_is_sparse_not_hundreds_of_gaps() {
-        let g = gaps(&numbered([1, 700]), None);
-        assert!(g.ranges.is_empty());
-        assert_eq!(g.missing, 0);
-        assert_eq!(
-            g.renumbered_or_sparse,
-            Some(NumberRange { from: 1, to: 700 })
-        );
-    }
-
-    #[test]
-    fn an_outlier_row_is_split_out_and_dense_gaps_still_listed() {
-        let mut rows = numbered((1..=20).filter(|n| *n != 7));
-        rows.push(issue("x", "2019", "Downloaded"));
-        let g = gaps(&rows, Some(20));
-        assert_eq!(g.renumbered_or_sparse, None);
-        assert_eq!(g.ranges, vec![NumberRange { from: 7, to: 7 }]);
-        assert_eq!((g.missing, g.outliers), (1, vec![2019]));
-        rows.push(issue("y", "1000000", "Downloaded"));
-        assert!(gaps(&rows, None).renumbered_or_sparse.is_some());
-    }
-
-    #[test]
-    fn small_new_series_lists_gaps_and_is_incomplete() {
-        let rows = numbered([1, 15]);
-        let g = gaps(&rows, None);
-        assert_eq!(g.renumbered_or_sparse, None);
-        assert_eq!(g.ranges, vec![NumberRange { from: 2, to: 14 }]);
-        assert_eq!(g.missing, 13);
-        assert!(!audit_series("c", None, None, &rows, &[]).complete);
     }
 
     #[test]
@@ -772,26 +856,8 @@ mod tests {
     }
 
     #[test]
-    fn negative_numbers_are_ignored() {
-        let mut rows = numbered([1, 2, 4]);
-        rows.push(issue("n", "-1", "Downloaded"));
-        let g = gaps(&rows, None);
-        assert_eq!(g.ranges, vec![NumberRange { from: 3, to: 3 }]);
-        assert_eq!(g.missing, 1);
-    }
-
-    #[test]
-    fn total_issues_widens_the_sparse_threshold() {
-        let rows = numbered([1, 150]);
-        assert!(gaps(&rows, None).renumbered_or_sparse.is_some());
-        let g = gaps(&rows, Some(150));
-        assert_eq!(g.renumbered_or_sparse, None);
-        assert_eq!(g.ranges, vec![NumberRange { from: 2, to: 149 }]);
-    }
-
-    #[test]
     fn get_comic_total_issues_overrides_the_index() {
-        crate::mock::run(async {
+        crate::mock::run_paused(async {
             let server = MockServer::start().await;
             Mock::given(method("GET"))
                 .and(path("/api"))
@@ -821,16 +887,6 @@ mod tests {
                 assert_eq!(g.missing, 148);
             }
         })
-    }
-
-    #[test]
-    fn gap_ranges_are_capped_and_flag_truncation() {
-        let n = MAX_GAP_RANGES as i64 + 5;
-        let g = gaps(&numbered((0..=n).map(|i| i * 2)), None);
-        assert_eq!(g.ranges.len(), MAX_GAP_RANGES);
-        assert!(g.truncated);
-        assert_eq!(g.missing, n as usize);
-        assert_eq!(g.ranges[0], NumberRange { from: 1, to: 1 });
     }
 
     #[test]
@@ -889,7 +945,7 @@ mod tests {
 
     #[test]
     fn audit_reports_every_series_with_a_fleet_summary() {
-        crate::mock::run(async {
+        crate::mock::run_paused(async {
             let server = MockServer::start().await;
             watchlist(&server).await;
             let r = audit("m", &client(&server), None).await.unwrap();
@@ -919,7 +975,7 @@ mod tests {
 
     #[test]
     fn want_queues_every_missing_issue() {
-        crate::mock::run(async {
+        crate::mock::run_paused(async {
             let server = MockServer::start().await;
             watchlist(&server).await;
             queue_ok(&server).await;
@@ -931,8 +987,7 @@ mod tests {
                 None,
                 None,
                 Include::default(),
-                100,
-                Duration::ZERO,
+                &mut budget(100),
                 true,
             )
             .await
@@ -966,8 +1021,7 @@ mod tests {
                 None,
                 None,
                 Include::default(),
-                100,
-                pace,
+                &mut paced(100, pace),
                 true,
             )
             .await
@@ -979,7 +1033,7 @@ mod tests {
 
     #[test]
     fn want_opts_in_to_snatched_and_ignored() {
-        crate::mock::run(async {
+        crate::mock::run_paused(async {
             let server = MockServer::start().await;
             watchlist(&server).await;
             queue_ok(&server).await;
@@ -1014,8 +1068,7 @@ mod tests {
                     None,
                     None,
                     include,
-                    100,
-                    Duration::ZERO,
+                    &mut budget(100),
                     false,
                 )
                 .await
@@ -1035,7 +1088,7 @@ mod tests {
 
     #[test]
     fn want_dry_run_sends_nothing_and_honours_range() {
-        crate::mock::run(async {
+        crate::mock::run_paused(async {
             let server = MockServer::start().await;
             watchlist(&server).await;
             let r = want(
@@ -1046,8 +1099,7 @@ mod tests {
                 Some("3"),
                 Some("10"),
                 Include::default(),
-                100,
-                Duration::ZERO,
+                &mut budget(100),
                 false,
             )
             .await
@@ -1098,7 +1150,7 @@ mod tests {
 
     #[test]
     fn want_records_a_refused_queue_per_issue() {
-        crate::mock::run(async {
+        crate::mock::run_paused(async {
             let server = MockServer::start().await;
             watchlist(&server).await;
             Mock::given(method("GET"))
@@ -1115,8 +1167,7 @@ mod tests {
                 None,
                 None,
                 Include::default(),
-                100,
-                Duration::ZERO,
+                &mut budget(100),
                 true,
             )
             .await
@@ -1132,7 +1183,7 @@ mod tests {
 
     #[test]
     fn want_needs_exactly_one_scope_and_numeric_bounds() {
-        crate::mock::run(async {
+        crate::mock::run_paused(async {
             let m = Mylar::new("http://127.0.0.1:1", "KEY", None);
             for (s, all) in [(None, false), (Some("Saga"), true), (Some(" "), false)] {
                 let err = want(
@@ -1143,8 +1194,7 @@ mod tests {
                     None,
                     None,
                     Include::default(),
-                    100,
-                    Duration::ZERO,
+                    &mut budget(100),
                     false,
                 )
                 .await
@@ -1160,8 +1210,7 @@ mod tests {
                 Some("x"),
                 None,
                 Include::default(),
-                100,
-                Duration::ZERO,
+                &mut budget(100),
                 false,
             )
             .await
@@ -1173,7 +1222,7 @@ mod tests {
 
     #[test]
     fn want_caps_a_run_at_limit_and_reports_remaining() {
-        crate::mock::run(async {
+        crate::mock::run_paused(async {
             let server = MockServer::start().await;
             watchlist(&server).await;
             queue_ok(&server).await;
@@ -1185,8 +1234,7 @@ mod tests {
                 None,
                 None,
                 Include::default(),
-                1,
-                Duration::ZERO,
+                &mut budget(1),
                 true,
             )
             .await
@@ -1199,7 +1247,7 @@ mod tests {
 
     #[test]
     fn want_dry_run_counts_wantable_selected_and_remaining() {
-        crate::mock::run(async {
+        crate::mock::run_paused(async {
             let server = MockServer::start().await;
             watchlist(&server).await;
             let r = want(
@@ -1210,8 +1258,7 @@ mod tests {
                 None,
                 None,
                 Include::default(),
-                1,
-                Duration::ZERO,
+                &mut budget(1),
                 false,
             )
             .await
@@ -1220,22 +1267,6 @@ mod tests {
             assert_eq!((r.wantable, r.selected, r.remaining), (2, 1, 1));
             assert_eq!(r.issues.len(), 1);
             assert!(queued(&server).await.is_empty());
-            let err = want(
-                "m",
-                &client(&server),
-                Some("Saga"),
-                false,
-                None,
-                None,
-                Include::default(),
-                0,
-                Duration::ZERO,
-                false,
-            )
-            .await
-            .unwrap_err()
-            .to_string();
-            assert!(err.contains("limit"), "{err}");
         })
     }
 
@@ -1265,7 +1296,7 @@ mod tests {
 
     #[test]
     fn want_lists_idless_issues_as_errors_outside_the_limit() {
-        crate::mock::run(async {
+        crate::mock::run_paused(async {
             let server = MockServer::start().await;
             series_with_an_idless_issue(&server).await;
             queue_ok(&server).await;
@@ -1278,8 +1309,7 @@ mod tests {
                     None,
                     None,
                     Include::default(),
-                    1,
-                    Duration::ZERO,
+                    &mut budget(1),
                     execute,
                 )
                 .await
@@ -1303,7 +1333,7 @@ mod tests {
 
     #[test]
     fn audit_counts_idless_missing_issues() {
-        crate::mock::run(async {
+        crate::mock::run_paused(async {
             let server = MockServer::start().await;
             series_with_an_idless_issue(&server).await;
             let r = audit("m", &client(&server), None).await.unwrap();
@@ -1373,7 +1403,7 @@ mod tests {
 
     #[test]
     fn audit_reports_missing_annuals_apart_from_issues() {
-        crate::mock::run(async {
+        crate::mock::run_paused(async {
             let server = MockServer::start().await;
             series_with_annuals(&server).await;
             let r = audit("m", &client(&server), None).await.unwrap();
@@ -1407,7 +1437,7 @@ mod tests {
 
     #[test]
     fn want_queues_annuals_through_the_annual_route() {
-        crate::mock::run(async {
+        crate::mock::run_paused(async {
             let server = MockServer::start().await;
             series_with_annuals(&server).await;
             queue_ok(&server).await;
@@ -1419,8 +1449,7 @@ mod tests {
                 None,
                 None,
                 Include::default(),
-                100,
-                Duration::ZERO,
+                &mut budget(100),
                 true,
             )
             .await
@@ -1450,7 +1479,7 @@ mod tests {
 
     #[test]
     fn annuals_share_the_limit_and_honour_include() {
-        crate::mock::run(async {
+        crate::mock::run_paused(async {
             let server = MockServer::start().await;
             series_with_annuals(&server).await;
             let r = want(
@@ -1464,8 +1493,7 @@ mod tests {
                     snatched: true,
                     ignored: false,
                 },
-                2,
-                Duration::ZERO,
+                &mut budget(2),
                 false,
             )
             .await
@@ -1486,8 +1514,7 @@ mod tests {
                 Some("1"),
                 None,
                 Include::default(),
-                100,
-                Duration::ZERO,
+                &mut budget(100),
                 false,
             )
             .await
@@ -1498,7 +1525,7 @@ mod tests {
 
     #[test]
     fn a_range_reports_the_annuals_it_leaves_out() {
-        crate::mock::run(async {
+        crate::mock::run_paused(async {
             let server = MockServer::start().await;
             series_with_annuals(&server).await;
             queue_ok(&server).await;
@@ -1512,8 +1539,7 @@ mod tests {
                         from,
                         None,
                         Include::default(),
-                        100,
-                        Duration::ZERO,
+                        &mut budget(100),
                         execute,
                     )
                     .await

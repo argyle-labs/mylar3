@@ -1,3 +1,4 @@
+use plugin_toolkit::media;
 use plugin_toolkit::prelude::*;
 use plugin_toolkit::time;
 
@@ -587,11 +588,16 @@ fn default_want_pace_ms() -> u64 {
     2000
 }
 
-// Unpaced runs flood the indexers into 429s.
-const MIN_WANT_PACE_MS: u64 = 500;
-
 fn want_pace(pace_ms: u64) -> std::time::Duration {
-    std::time::Duration::from_millis(pace_ms.max(MIN_WANT_PACE_MS))
+    std::time::Duration::from_millis(pace_ms).max(media::MIN_REQUEST_PACE)
+}
+
+fn want_budget(limit: usize, pace_ms: u64) -> Result<media::Budget> {
+    let policy = media::SearchPolicy {
+        request_pace_ms: pace_ms,
+        ..media::SearchPolicy::default()
+    };
+    Ok(media::Budget::new(limit, &policy)?)
 }
 
 /// Add series to Mylar's watchlist by ComicVine id, skipping ones already on it, then want their issues; series loaded below ComicVine's issue count report a `shortfall`, series errors and refused issues are counted apart, and work cut off by `max_new`, the search limit or the run deadline is reported `pending` for a re-run.
@@ -645,8 +651,7 @@ async fn mylar3_series_want(args: SeriesWantArgs, ctx: &ToolCtx) -> Result<WantR
             snatched: args.include_snatched,
             ignored: args.include_ignored,
         },
-        args.limit,
-        want_pace(args.pace_ms),
+        &mut want_budget(args.limit, args.pace_ms)?,
         !ctx.dry_run(),
     )
     .await
@@ -905,19 +910,6 @@ mod tests {
                 .to_string();
             assert!(err.starts_with("mylar3.issue.fail"), "{err}");
         }
-    }
-
-    #[test]
-    fn want_pace_clamps_to_minimum() {
-        assert_eq!(
-            want_pace(0),
-            std::time::Duration::from_millis(MIN_WANT_PACE_MS)
-        );
-        assert_eq!(
-            want_pace(499),
-            std::time::Duration::from_millis(MIN_WANT_PACE_MS)
-        );
-        assert_eq!(want_pace(2000), std::time::Duration::from_millis(2000));
     }
 
     #[tokio::test]

@@ -1,9 +1,11 @@
 use std::collections::BTreeSet;
+use std::sync::Mutex;
 use std::time::Duration;
 
+use plugin_toolkit::media;
 use plugin_toolkit::prelude::*;
 use plugin_toolkit::serde_json::Value;
-use plugin_toolkit::time;
+use plugin_toolkit::time::{self, Deadline, Polled, Probe};
 
 use crate::api::{ComicIssues, FoundComic, IssueState, Mylar};
 use crate::issues::{self, Include};
@@ -123,104 +125,19 @@ pub async fn search(name: &str, m: &Mylar, query: &str) -> Result<SearchReport> 
     })
 }
 
-/// Accepts a bare ComicVine id (`12345`), the volume form (`4050-12345`), or a ComicVine
-/// volume URL (`https://comicvine.gamespot.com/invincible/4050-17993/`); the scheme is
-/// case-insensitive and optional for the `comicvine.gamespot.com` host.
+fn bare(id: String) -> String {
+    id.strip_prefix("4050-").map(str::to_string).unwrap_or(id)
+}
+
 pub fn comic_ids(ids: &[String]) -> Result<Vec<String>> {
-    let mut seen = BTreeSet::new();
-    let mut out = Vec::new();
-    for raw in split_all(ids)? {
-        let id = raw.trim();
-        if id.is_empty() {
-            continue;
-        }
-        let id = if is_url(id) { volume_from_url(id)? } else { id };
-        let id = id.strip_prefix("4050-").unwrap_or(id).trim();
-        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
-            bail!("'{}' is not a ComicVine volume id", raw.trim());
-        }
-        let id = canonical(id);
-        if seen.insert(id.clone()) {
-            out.push(id);
-        }
-    }
-    if out.is_empty() {
-        bail!("give at least one ComicVine id");
-    }
-    Ok(out)
+    Ok(media::comicvine_volume_ids(ids)?
+        .into_iter()
+        .map(bare)
+        .collect())
 }
 
-fn is_url(s: &str) -> bool {
-    let lower = s.to_ascii_lowercase();
-    let host = lower
-        .strip_prefix("https://")
-        .or_else(|| lower.strip_prefix("http://"));
-    if host.is_some() {
-        return true;
-    }
-    let host = lower.strip_prefix("www.").unwrap_or(&lower);
-    host.starts_with("comicvine.gamespot.com/") || host == "comicvine.gamespot.com"
-}
-
-fn split_all(ids: &[String]) -> Result<Vec<&str>> {
-    let mut out = Vec::new();
-    for s in ids {
-        out.extend(split_ids(s)?);
-    }
-    Ok(out)
-}
-
-// Commas are legal in a URL query or fragment, so once a URL reaches `?`/`#` only
-// another URL ends it. A trailing comma item that looks like an id is ambiguous
-// (`?ref=a,2`), so it is rejected rather than silently swallowed.
-fn split_ids(s: &str) -> Result<Vec<&str>> {
-    let mut out: Vec<&str> = Vec::new();
-    let mut start = 0;
-    for (i, _) in s.match_indices(',') {
-        let cur = s[start..i].trim_start();
-        let rest = s[i + 1..].trim_start();
-        if is_url(cur) && cur.contains(['?', '#']) && !is_url(rest) {
-            continue;
-        }
-        out.push(&s[start..i]);
-        start = i + 1;
-    }
-    out.push(&s[start..]);
-    for tok in &out {
-        let tok = tok.trim();
-        let Some(q) = tok.find(['?', '#']) else {
-            continue;
-        };
-        if !is_url(tok) {
-            continue;
-        }
-        if let Some((_, tail)) = tok[q..].rsplit_once(',') {
-            let tail = tail.trim();
-            let digits = tail.strip_prefix("4050-").unwrap_or(tail);
-            if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
-                bail!(
-                    "'{tok}' is ambiguous: '{tail}' could be part of the URL or a separate id; \
-                     pass '{tail}' with its own --id or before the URL"
-                );
-            }
-        }
-    }
-    Ok(out)
-}
-
-fn volume_from_url(url: &str) -> Result<&str> {
-    let path = url.split(['?', '#']).next().unwrap_or(url);
-    match path.split('/').find(|seg| seg.starts_with("4050-")) {
-        Some(seg) => Ok(seg),
-        None => bail!("'{url}' is not a ComicVine volume URL; give a volume (4050-) URL or id"),
-    }
-}
-
-fn canonical(id: &str) -> String {
-    match id.trim_start_matches('0') {
-        "" => "0".to_string(),
-        id => id.to_string(),
-    }
+fn canonical(id: &str) -> Option<String> {
+    media::comicvine_volume_id(id).ok().map(bare)
 }
 
 /// How long `add` waits for Mylar's background ComicVine import to fill in a series.
@@ -247,17 +164,6 @@ pub fn run_deadline(secs: u64) -> Duration {
     Duration::from_secs(secs.clamp(1, MAX_DEADLINE_SECS))
 }
 
-/// The run deadline, injectable because `time::Deadline` reads the real clock.
-pub trait Expiry: Sync {
-    fn expired(&self) -> bool;
-}
-
-impl Expiry for time::Deadline {
-    fn expired(&self) -> bool {
-        self.reached()
-    }
-}
-
 const DEADLINE_HIT: &str =
     "incomplete: run deadline reached; re-run mylar3.series.add with the same ids to continue";
 
@@ -268,47 +174,56 @@ async fn imported(
     m: &Mylar,
     comic_id: &str,
     poll: Poll,
-    deadline: &dyn Expiry,
+    deadline: &Deadline,
 ) -> Result<Option<(ComicIssues, bool)>> {
-    let mut last = None;
-    let mut attempt = 1;
-    loop {
-        let comic = m.comic(comic_id).await?;
-        let n = comic.issues.len();
-        if n > 0 && (total(&comic).is_some_and(|t| n >= t) || last == Some(n)) {
-            return Ok(Some((comic, true)));
-        }
-        if attempt >= poll.attempts {
-            return Ok(Some((comic, false)));
-        }
-        if deadline.expired() {
-            return Ok(None);
-        }
-        last = Some(n);
-        attempt += 1;
-        time::sleep(poll.interval).await;
-    }
+    let last = &Mutex::new(None);
+    let polled = time::poll_until(
+        poll.interval,
+        poll.attempts,
+        deadline,
+        move |_| async move {
+            let comic = m.comic(comic_id).await?;
+            let n = comic.issues.len();
+            let prev = last.lock().unwrap().replace(n);
+            let settled = n > 0 && (total(&comic).is_some_and(|t| n >= t) || prev == Some(n));
+            plugin_toolkit::anyhow::Ok(if settled {
+                Probe::Settled(comic)
+            } else {
+                Probe::Pending(comic)
+            })
+        },
+    )
+    .await?;
+    Ok(match polled {
+        Polled::Settled(c) => Some((c, true)),
+        Polled::Exhausted(c) => Some((c, false)),
+        Polled::Expired(_) => None,
+    })
 }
 
 /// `addComic` only queues the add, so success means nothing until the series shows up in `getIndex`.
 /// `Ok(false)` once the run deadline is reached first.
-async fn listed(m: &Mylar, comic_id: &str, poll: Poll, deadline: &dyn Expiry) -> Result<bool> {
-    for attempt in 1..=poll.attempts {
-        if m.index()
+async fn listed(m: &Mylar, comic_id: &str, poll: Poll, deadline: &Deadline) -> Result<bool> {
+    let polled = time::poll_until(poll.interval, poll.attempts, deadline, |_| async {
+        let on = m
+            .index()
             .await?
             .iter()
-            .any(|s| s.id.as_deref().map(canonical).as_deref() == Some(comic_id))
-        {
-            return Ok(true);
-        }
-        if deadline.expired() {
-            return Ok(false);
-        }
-        if attempt < poll.attempts {
-            time::sleep(poll.interval).await;
+            .any(|s| s.id.as_deref().and_then(canonical).as_deref() == Some(comic_id));
+        plugin_toolkit::anyhow::Ok(if on {
+            Probe::Settled(())
+        } else {
+            Probe::Pending(())
+        })
+    })
+    .await?;
+    match polled {
+        Polled::Settled(()) => Ok(true),
+        Polled::Expired(()) => Ok(false),
+        Polled::Exhausted(()) => {
+            bail!("Mylar accepted addComic but the series never appeared on the watchlist")
         }
     }
-    bail!("Mylar accepted addComic but the series never appeared on the watchlist")
 }
 
 /// Caps and paces `queueIssue` calls across every id in one `add` run.
@@ -347,7 +262,7 @@ async fn want_issues(
     m: &Mylar,
     budget: &mut Budget,
     include: Include,
-    deadline: &dyn Expiry,
+    deadline: &Deadline,
     row: &mut AddRow,
 ) -> Result<()> {
     row.series = comic.comic.first().and_then(|c| c.name.clone());
@@ -362,7 +277,7 @@ async fn want_issues(
     row.selected = Some(selected);
     row.remaining = Some(picked.len() - selected);
     for (queued, (i, issue_id)) in picked.into_iter().take(selected).enumerate() {
-        if deadline.expired() {
+        if deadline.reached() {
             row.selected = Some(queued);
             row.remaining = Some(row.wantable.unwrap_or(0) - queued);
             row.pending = Some(DEADLINE_HIT.into());
@@ -414,7 +329,7 @@ pub async fn add(
     mut budget: Budget,
     include: Include,
     max_new: usize,
-    deadline: &dyn Expiry,
+    deadline: &Deadline,
 ) -> Result<AddReport> {
     let ids = comic_ids(ids)?;
     if budget.limit == 0 {
@@ -424,7 +339,7 @@ pub async fn add(
         .index()
         .await?
         .into_iter()
-        .filter_map(|s| s.id.as_deref().map(canonical))
+        .filter_map(|s| s.id.as_deref().and_then(canonical))
         .collect();
     let mut rows = Vec::new();
     let mut new = 0;
@@ -451,7 +366,7 @@ pub async fn add(
                     "not attempted: max_new {max_new} new series per run reached; re-run \
                      mylar3.series.add with the same ids to add it"
                 ));
-            } else if deadline.expired() {
+            } else if deadline.reached() {
                 row.pending = Some(DEADLINE_HIT.into());
             } else {
                 add_and_want(m, poll, &mut budget, include, want, deadline, &mut row).await;
@@ -484,7 +399,7 @@ async fn add_and_want(
     budget: &mut Budget,
     include: Include,
     want: bool,
-    deadline: &dyn Expiry,
+    deadline: &Deadline,
     row: &mut AddRow,
 ) {
     if !row.already_listed {
@@ -565,7 +480,6 @@ mod tests {
     use crate::mock::matchers::{method, path, query_param};
     use crate::mock::{Mock, MockServer, ResponseTemplate};
     use plugin_toolkit::serde_json::json;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn client(server: &MockServer) -> Mylar {
         Mylar::new(&server.uri(), "KEY", None)
@@ -602,29 +516,14 @@ mod tests {
         attempts: 5,
     };
 
-    /// Reports unexpired for the first `after` checks, expired from then on.
-    struct Checks {
-        after: usize,
-        seen: AtomicUsize,
-    }
-
-    impl Expiry for Checks {
-        fn expired(&self) -> bool {
-            self.seen.fetch_add(1, Ordering::SeqCst) >= self.after
-        }
-    }
-
-    fn expires_after(after: usize) -> Checks {
-        Checks {
-            after,
-            seen: AtomicUsize::new(0),
-        }
-    }
-
-    static NEVER: Checks = Checks {
-        after: usize::MAX,
-        seen: AtomicUsize::new(0),
+    const SLOW: Poll = Poll {
+        interval: Duration::from_secs(5),
+        attempts: 5,
     };
+
+    fn never() -> Deadline {
+        Deadline::after(Duration::from_secs(3600))
+    }
 
     fn cmds(reqs: &[crate::mock::Request]) -> Vec<String> {
         reqs.iter()
@@ -635,101 +534,6 @@ mod tests {
                     .map(|(_, v)| v.into_owned())
             })
             .collect()
-    }
-
-    #[test]
-    fn ids_accept_volume_form_and_dedupe() {
-        let ids = comic_ids(&["4050-12345, 678".into(), "12345".into()]).unwrap();
-        assert_eq!(ids, vec!["12345", "678"]);
-        assert!(comic_ids(&["Saga".into()]).is_err());
-        assert!(comic_ids(&[" ".into()]).is_err());
-    }
-
-    #[test]
-    fn ids_accept_comicvine_volume_urls() {
-        let ids = comic_ids(&[
-            "https://comicvine.gamespot.com/invincible/4050-17993/".into(),
-            "http://comicvine.gamespot.com/saga/4050-48771".into(),
-            "https://comicvine.gamespot.com/x/4050-0042/?utm_source=a&b=4000-1".into(),
-        ])
-        .unwrap();
-        assert_eq!(ids, vec!["17993", "48771", "42"]);
-    }
-
-    #[test]
-    fn ids_keep_commas_inside_a_url_query() {
-        let ids = comic_ids(&[
-            "678,https://comicvine.gamespot.com/x/4050-17993/?a=1,b,https://comicvine.gamespot.com/y/4050-48771/#c,d".into(),
-            "9".into(),
-        ])
-        .unwrap();
-        assert_eq!(ids, vec!["678", "17993", "48771", "9"]);
-        assert_eq!(comic_ids(&["1,2,3".into()]).unwrap(), vec!["1", "2", "3"]);
-        let ids = comic_ids(&["https://comicvine.gamespot.com/x/4050-17993/,5".into()]).unwrap();
-        assert_eq!(ids, vec!["17993", "5"]);
-        let ids = comic_ids(&[
-            "https://comicvine.gamespot.com/x/4050-1/?a=1,b,https://comicvine.gamespot.com/y/4050-9/".into(),
-        ])
-        .unwrap();
-        assert_eq!(ids, vec!["1", "9"]);
-    }
-
-    #[test]
-    fn ids_reject_an_id_swallowed_by_a_url_query() {
-        for input in [
-            "https://comicvine.gamespot.com/x/4050-1/?ref=a,2",
-            "https://comicvine.gamespot.com/x/4050-1/#frag,4050-5",
-        ] {
-            let err = comic_ids(&[input.into()]).unwrap_err().to_string();
-            assert!(err.contains(input), "{err}");
-            assert!(err.contains("--id"), "{err}");
-        }
-    }
-
-    #[test]
-    fn ids_reject_non_volume_urls() {
-        let err = comic_ids(&["https://comicvine.gamespot.com/invincible-1/4000-33017/".into()])
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("volume (4050-) URL or id"), "{err}");
-        assert!(
-            comic_ids(&["https://comicvine.gamespot.com/mark-grayson/4005-11/".into()]).is_err()
-        );
-    }
-
-    #[test]
-    fn ids_accept_any_case_and_schemeless_urls() {
-        let ids = comic_ids(&[
-            "HTTPS://comicvine.gamespot.com/x/4050-1/".into(),
-            "comicvine.gamespot.com/x/4050-2/".into(),
-            "WWW.ComicVine.gamespot.com/x/4050-3".into(),
-        ])
-        .unwrap();
-        assert_eq!(ids, vec!["1", "2", "3"]);
-        let ids = comic_ids(&[
-            "comicvine.gamespot.com/x/4050-4/?a=1,b,www.comicvine.gamespot.com/y/4050-5/".into(),
-        ])
-        .unwrap();
-        assert_eq!(ids, vec!["4", "5"]);
-        assert!(comic_ids(&["comicvine.gamespot.com/x/4050-1/?ref=a,2".into()]).is_err());
-        let err = comic_ids(&["comicvine.gamespot.com/x/4000-5/".into()])
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("volume (4050-) URL or id"), "{err}");
-    }
-
-    #[test]
-    fn ids_reject_a_bare_volume_prefix() {
-        let err = comic_ids(&["4050-".into()]).unwrap_err().to_string();
-        assert!(err.contains("'4050-'"), "{err}");
-        assert!(comic_ids(&["4050- ".into(), "1".into()]).is_err());
-    }
-
-    #[test]
-    fn ids_dedupe_on_canonical_form() {
-        let ids = comic_ids(&["012345, 12345".into(), "4050-0012345".into()]).unwrap();
-        assert_eq!(ids, vec!["12345"]);
-        assert_eq!(comic_ids(&["000".into()]).unwrap(), vec!["0"]);
     }
 
     #[test]
@@ -747,7 +551,7 @@ mod tests {
                 Budget::new(100, Duration::ZERO),
                 Include::default(),
                 5,
-                &NEVER,
+                &never(),
             )
             .await
             .unwrap();
@@ -861,7 +665,7 @@ mod tests {
                 Budget::new(100, Duration::ZERO),
                 Include::default(),
                 5,
-                &NEVER,
+                &never(),
             )
             .await
             .unwrap();
@@ -902,7 +706,7 @@ mod tests {
                 Budget::new(100, Duration::ZERO),
                 Include::default(),
                 5,
-                &NEVER,
+                &never(),
             )
             .await
             .unwrap();
@@ -932,7 +736,7 @@ mod tests {
                 Budget::new(100, Duration::ZERO),
                 Include::default(),
                 5,
-                &NEVER,
+                &never(),
             )
             .await
             .unwrap();
@@ -958,7 +762,7 @@ mod tests {
                 Budget::new(100, Duration::ZERO),
                 Include::default(),
                 5,
-                &NEVER,
+                &never(),
             )
             .await
             .unwrap();
@@ -994,7 +798,7 @@ mod tests {
                 Budget::new(100, Duration::ZERO),
                 Include::default(),
                 5,
-                &NEVER,
+                &never(),
             )
             .await
             .unwrap();
@@ -1045,7 +849,7 @@ mod tests {
                 Budget::new(100, pace),
                 Include::default(),
                 5,
-                &NEVER,
+                &never(),
             )
             .await
             .unwrap();
@@ -1069,7 +873,7 @@ mod tests {
                 Budget::new(100, Duration::ZERO),
                 Include::default(),
                 5,
-                &NEVER,
+                &never(),
             )
             .await
             .unwrap();
@@ -1102,7 +906,7 @@ mod tests {
                 Budget::new(100, Duration::ZERO),
                 Include::default(),
                 5,
-                &NEVER,
+                &never(),
             )
             .await
             .unwrap();
@@ -1207,7 +1011,7 @@ mod tests {
                 Budget::new(100, Duration::ZERO),
                 Include::default(),
                 5,
-                &NEVER,
+                &never(),
             )
             .await
             .unwrap();
@@ -1236,7 +1040,7 @@ mod tests {
                 Budget::new(100, Duration::ZERO),
                 Include::default(),
                 5,
-                &NEVER,
+                &never(),
             )
             .await
             .unwrap();
@@ -1272,7 +1076,7 @@ mod tests {
                 Budget::new(100, Duration::ZERO),
                 Include::default(),
                 5,
-                &NEVER,
+                &never(),
             )
             .await
             .unwrap();
@@ -1312,7 +1116,7 @@ mod tests {
                 Budget::new(2, Duration::ZERO),
                 Include::default(),
                 5,
-                &NEVER,
+                &never(),
             )
             .await
             .unwrap();
@@ -1356,7 +1160,7 @@ mod tests {
                 Budget::new(4, Duration::ZERO),
                 Include::default(),
                 5,
-                &NEVER,
+                &never(),
             )
             .await
             .unwrap();
@@ -1391,7 +1195,7 @@ mod tests {
                 Budget::new(0, Duration::ZERO),
                 Include::default(),
                 5,
-                &NEVER,
+                &never(),
             )
             .await
             .unwrap_err()
@@ -1437,7 +1241,7 @@ mod tests {
             Budget::new(100, Duration::ZERO),
             include,
             5,
-            &NEVER,
+            &never(),
         )
         .await
         .unwrap();
@@ -1489,7 +1293,7 @@ mod tests {
 
     #[test]
     fn deadline_stops_polling_and_reports_the_rest_incomplete() {
-        crate::mock::run(async {
+        crate::mock::run_paused(async {
             let server = MockServer::start().await;
             reply(&server, "getIndex", None, ok(json!([]))).await;
             reply(&server, "addComic", None, ok(json!("added"))).await;
@@ -1499,11 +1303,11 @@ mod tests {
                 &["2".into(), "3".into()],
                 true,
                 true,
-                FAST,
+                SLOW,
                 Budget::new(100, Duration::ZERO),
                 Include::default(),
                 5,
-                &expires_after(2),
+                &Deadline::after(Duration::from_secs(7)),
             )
             .await
             .unwrap();
@@ -1519,7 +1323,7 @@ mod tests {
 
     #[test]
     fn deadline_during_import_wait_defers_without_failing() {
-        crate::mock::run(async {
+        crate::mock::run_paused(async {
             let server = MockServer::start().await;
             added(&server).await;
             reply(&server, "getComic", None, issues(0, None)).await;
@@ -1529,11 +1333,11 @@ mod tests {
                 &["2".into()],
                 true,
                 true,
-                FAST,
+                SLOW,
                 Budget::new(100, Duration::ZERO),
                 Include::default(),
                 5,
-                &expires_after(2),
+                &Deadline::after(Duration::from_secs(7)),
             )
             .await
             .unwrap();
@@ -1572,7 +1376,7 @@ mod tests {
                 Budget::new(3, Duration::ZERO),
                 Include::default(),
                 5,
-                &NEVER,
+                &never(),
             )
             .await
             .unwrap();
@@ -1603,7 +1407,7 @@ mod tests {
                 Budget::new(100, Duration::ZERO),
                 Include::default(),
                 2,
-                &NEVER,
+                &never(),
             )
             .await
             .unwrap();
@@ -1641,7 +1445,7 @@ mod tests {
                 Budget::new(100, Duration::ZERO),
                 Include::default(),
                 5,
-                &NEVER,
+                &never(),
             )
             .await
             .unwrap();
@@ -1671,7 +1475,7 @@ mod tests {
                 Budget::new(100, Duration::ZERO),
                 Include::default(),
                 5,
-                &NEVER,
+                &never(),
             )
             .await
             .unwrap();
@@ -1710,7 +1514,7 @@ mod tests {
                 Budget::new(100, Duration::ZERO),
                 Include::default(),
                 5,
-                &NEVER,
+                &never(),
             )
             .await
             .unwrap();
