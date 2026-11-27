@@ -1408,7 +1408,7 @@ mod tests {
             "getComic",
             Some("2"),
             ok(json!({
-                "comic": [{"id": "2", "total_issues": "6"}],
+                "comic": [{"id": "2", "totalIssues": 6}],
                 "issues": [
                     {"id": "20", "number": "1", "status": "Wanted"},
                     {"id": "21", "number": "2", "status": "Skipped"},
@@ -1441,6 +1441,7 @@ mod tests {
         )
         .await
         .unwrap();
+        assert_eq!(r.series[0].expected, Some(6));
         r.series[0]
             .issues
             .iter()
