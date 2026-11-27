@@ -5,7 +5,7 @@ use plugin_toolkit::prelude::*;
 use plugin_toolkit::serde_json::Value;
 use plugin_toolkit::time;
 
-use crate::api::{ComicIssues, FoundComic, Mylar};
+use crate::api::{ComicIssues, FoundComic, IssueState, Mylar};
 
 const HAVE: &[&str] = &["Downloaded", "Archived"];
 
@@ -48,6 +48,12 @@ pub struct AddRow {
     pub added: bool,
     pub series: Option<String>,
     pub issues: Vec<QueuedIssue>,
+    /// Unowned issues found; on a dry run, unknown (`None`) for a series not yet added.
+    pub wantable: Option<usize>,
+    /// Issues this run queues (or, on a dry run, would queue).
+    pub selected: Option<usize>,
+    /// Unowned issues left unqueued by the run limit; re-run `series.add` to queue them.
+    pub remaining: Option<usize>,
     pub error: Option<String>,
 }
 
@@ -61,6 +67,12 @@ pub struct AddReport {
     pub already_listed: usize,
     pub queued: usize,
     pub failed: usize,
+    /// Issues this run queues (or, on a dry run, would queue), at most `limit`.
+    pub selected: usize,
+    /// Known unowned issues left for a later run.
+    pub remaining: usize,
+    /// Series whose counts are unknown until added (dry run only).
+    pub unknown: usize,
     pub series: Vec<AddRow>,
 }
 
@@ -154,23 +166,64 @@ async fn imported(m: &Mylar, comic_id: &str, poll: Poll) -> Result<(ComicIssues,
     }
 }
 
-async fn want_issues(m: &Mylar, comic_id: &str, poll: Poll, row: &mut AddRow) -> Result<()> {
+/// Caps and paces `queueIssue` calls across every id in one `add` run.
+pub struct Budget {
+    limit: usize,
+    pace: Duration,
+    used: usize,
+}
+
+impl Budget {
+    pub fn new(limit: usize, pace: Duration) -> Self {
+        Budget {
+            limit,
+            pace,
+            used: 0,
+        }
+    }
+
+    fn take(&self, wantable: usize) -> usize {
+        wantable.min(self.limit.saturating_sub(self.used))
+    }
+}
+
+fn unowned(comic: &ComicIssues) -> impl Iterator<Item = (&IssueState, String)> {
+    comic.issues.iter().filter_map(|i| {
+        let status = i.status.as_deref().map(str::trim);
+        if status.is_some_and(|s| HAVE.contains(&s)) {
+            return None;
+        }
+        Some((i, i.id.clone()?))
+    })
+}
+
+async fn want_issues(
+    m: &Mylar,
+    comic_id: &str,
+    poll: Poll,
+    budget: &mut Budget,
+    row: &mut AddRow,
+) -> Result<()> {
     let (comic, settled) = imported(m, comic_id, poll).await?;
     row.series = comic.comic.first().and_then(|c| c.name.clone());
     let loaded = comic.issues.len();
     let expected = total(&comic);
-    for i in comic.issues {
-        let Some(issue_id) = i.id.clone() else {
-            continue;
-        };
-        let status = i.status.as_deref().map(str::trim);
-        if status.is_some_and(|s| HAVE.contains(&s)) {
-            continue;
+    let picked: Vec<_> = unowned(&comic).collect();
+    let selected = budget.take(picked.len());
+    row.wantable = Some(picked.len());
+    row.selected = Some(selected);
+    row.remaining = Some(picked.len() - selected);
+    for (i, issue_id) in picked.into_iter().take(selected) {
+        // Each queueIssue is an indexer search; back-to-back calls trip indexer rate limits.
+        if budget.used > 0 && !budget.pace.is_zero() {
+            time::sleep(budget.pace).await;
         }
+        budget.used += 1;
+        let status = i.status.as_deref().map(str::trim);
         let result = m.queue_issue(&issue_id).await;
         row.issues.push(QueuedIssue {
             issue_id,
-            issue_number: i.number,
+            issue_number: i.number.clone(),
             previous_status: status.map(str::to_string),
             search_requested: result.is_ok(),
             error: result.err().map(|e| format!("{e:#}")),
@@ -200,8 +253,12 @@ pub async fn add(
     want: bool,
     execute: bool,
     poll: Poll,
+    mut budget: Budget,
 ) -> Result<AddReport> {
     let ids = comic_ids(ids)?;
+    if budget.limit == 0 {
+        bail!("limit must be at least 1");
+    }
     let on_list: BTreeSet<String> = m.index().await?.into_iter().filter_map(|s| s.id).collect();
     let mut rows = Vec::new();
     for id in ids {
@@ -211,6 +268,9 @@ pub async fn add(
             added: false,
             series: None,
             issues: Vec::new(),
+            wantable: None,
+            selected: None,
+            remaining: None,
             error: None,
         };
         if execute {
@@ -222,9 +282,22 @@ pub async fn add(
             }
             if want && row.error.is_none() {
                 let id = row.comic_id.clone();
-                if let Err(e) = want_issues(m, &id, poll, &mut row).await {
+                if let Err(e) = want_issues(m, &id, poll, &mut budget, &mut row).await {
                     row.error = Some(format!("{e:#}"));
                 }
+            }
+        } else if want && row.already_listed {
+            match m.comic(&row.comic_id).await {
+                Ok(comic) => {
+                    row.series = comic.comic.first().and_then(|c| c.name.clone());
+                    let wantable = unowned(&comic).count();
+                    let selected = budget.take(wantable);
+                    budget.used += selected;
+                    row.wantable = Some(wantable);
+                    row.selected = Some(selected);
+                    row.remaining = Some(wantable - selected);
+                }
+                Err(e) => row.error = Some(format!("{e:#}")),
             }
         }
         rows.push(row);
@@ -243,6 +316,12 @@ pub fn build(name: &str, series: Vec<AddRow>, want: bool, execute: bool) -> AddR
         queued: issues().filter(|i| i.search_requested).count(),
         failed: series.iter().filter(|s| s.error.is_some()).count()
             + issues().filter(|i| i.error.is_some()).count(),
+        selected: series.iter().filter_map(|s| s.selected).sum(),
+        remaining: series.iter().filter_map(|s| s.remaining).sum(),
+        unknown: series
+            .iter()
+            .filter(|s| want && s.wantable.is_none() && s.error.is_none())
+            .count(),
         series,
     }
 }
@@ -397,6 +476,7 @@ mod tests {
                 true,
                 true,
                 FAST,
+                Budget::new(100, Duration::ZERO),
             )
             .await
             .unwrap();
@@ -421,9 +501,17 @@ mod tests {
             let server = MockServer::start().await;
             reply(&server, "getIndex", None, ok(json!([]))).await;
             reply(&server, "addComic", Some("2"), ok(json!("added"))).await;
-            let r = add("m", &client(&server), &["2".into()], false, true, FAST)
-                .await
-                .unwrap();
+            let r = add(
+                "m",
+                &client(&server),
+                &["2".into()],
+                false,
+                true,
+                FAST,
+                Budget::new(100, Duration::ZERO),
+            )
+            .await
+            .unwrap();
             assert_eq!((r.added, r.queued, r.failed), (1, 0, 0));
             let sent = cmds(&server.received_requests().await.unwrap());
             assert_eq!(sent, vec!["getIndex", "addComic"]);
@@ -437,9 +525,17 @@ mod tests {
             reply(&server, "getIndex", None, ok(json!([]))).await;
             reply(&server, "addComic", Some("2"), ok(json!("added"))).await;
             reply(&server, "getComic", Some("2"), ok(json!({"issues": []}))).await;
-            let r = add("m", &client(&server), &["2".into()], true, true, FAST)
-                .await
-                .unwrap();
+            let r = add(
+                "m",
+                &client(&server),
+                &["2".into()],
+                true,
+                true,
+                FAST,
+                Budget::new(100, Duration::ZERO),
+            )
+            .await
+            .unwrap();
             assert_eq!((r.added, r.failed), (1, 1));
             let err = r.series[0].error.as_deref().unwrap();
             assert!(err.contains("re-run mylar3.series.add"), "{err}");
@@ -459,9 +555,17 @@ mod tests {
                 ResponseTemplate::new(200).set_body_string("OK"),
             )
             .await;
-            let r = add("m", &client(&server), &["2".into()], true, true, FAST)
-                .await
-                .unwrap();
+            let r = add(
+                "m",
+                &client(&server),
+                &["2".into()],
+                true,
+                true,
+                FAST,
+                Budget::new(100, Duration::ZERO),
+            )
+            .await
+            .unwrap();
             assert_eq!(
                 (r.added, r.already_listed, r.queued, r.failed),
                 (0, 1, 3, 0)
@@ -476,9 +580,17 @@ mod tests {
         crate::mock::run(async {
             let server = MockServer::start().await;
             reply(&server, "getIndex", None, ok(json!([{"id": "2"}]))).await;
-            let r = add("m", &client(&server), &["2".into()], false, true, FAST)
-                .await
-                .unwrap();
+            let r = add(
+                "m",
+                &client(&server),
+                &["2".into()],
+                false,
+                true,
+                FAST,
+                Budget::new(100, Duration::ZERO),
+            )
+            .await
+            .unwrap();
             assert_eq!((r.added, r.already_listed, r.queued), (0, 1, 0));
             let sent = cmds(&server.received_requests().await.unwrap());
             assert_eq!(sent, vec!["getIndex"]);
@@ -498,9 +610,17 @@ mod tests {
                     .set_body_json(json!({"success": false, "error": {"message": "bad id"}})),
             )
             .await;
-            let r = add("m", &client(&server), &["2".into()], true, true, FAST)
-                .await
-                .unwrap();
+            let r = add(
+                "m",
+                &client(&server),
+                &["2".into()],
+                true,
+                true,
+                FAST,
+                Budget::new(100, Duration::ZERO),
+            )
+            .await
+            .unwrap();
             assert_eq!((r.added, r.failed), (0, 1));
             assert!(r.series[0].error.as_deref().unwrap().contains("bad id"));
         })
@@ -547,9 +667,17 @@ mod tests {
             get_comic_once(&server, issues(2, Some(5))).await;
             get_comic_once(&server, issues(4, Some(5))).await;
             reply(&server, "getComic", None, issues(5, Some(5))).await;
-            let r = add("m", &client(&server), &["2".into()], true, true, FAST)
-                .await
-                .unwrap();
+            let r = add(
+                "m",
+                &client(&server),
+                &["2".into()],
+                true,
+                true,
+                FAST,
+                Budget::new(100, Duration::ZERO),
+            )
+            .await
+            .unwrap();
             assert_eq!((r.added, r.queued, r.failed), (1, 5, 0));
             let sent = cmds(&server.received_requests().await.unwrap());
             assert_eq!(sent.iter().filter(|c| *c == "getComic").count(), 4);
@@ -562,9 +690,17 @@ mod tests {
             let server = MockServer::start().await;
             added(&server).await;
             reply(&server, "getComic", None, issues(3, Some(10))).await;
-            let r = add("m", &client(&server), &["2".into()], true, true, FAST)
-                .await
-                .unwrap();
+            let r = add(
+                "m",
+                &client(&server),
+                &["2".into()],
+                true,
+                true,
+                FAST,
+                Budget::new(100, Duration::ZERO),
+            )
+            .await
+            .unwrap();
             assert_eq!((r.added, r.queued, r.failed), (1, 3, 1));
             let err = r.series[0].error.as_deref().unwrap();
             assert!(err.contains("incomplete: 3 of 10 issues loaded"), "{err}");
@@ -581,9 +717,17 @@ mod tests {
             for n in 1..=FAST.attempts as usize {
                 get_comic_once(&server, issues(n, None)).await;
             }
-            let r = add("m", &client(&server), &["2".into()], true, true, FAST)
-                .await
-                .unwrap();
+            let r = add(
+                "m",
+                &client(&server),
+                &["2".into()],
+                true,
+                true,
+                FAST,
+                Budget::new(100, Duration::ZERO),
+            )
+            .await
+            .unwrap();
             assert_eq!(r.failed, 1);
             let err = r.series[0].error.as_deref().unwrap();
             assert!(
@@ -603,6 +747,7 @@ mod tests {
         crate::mock::run(async {
             let server = MockServer::start().await;
             reply(&server, "getIndex", None, ok(json!([{"id": "1"}]))).await;
+            reply(&server, "getComic", Some("1"), issues(3, Some(3))).await;
             let r = add(
                 "m",
                 &client(&server),
@@ -610,13 +755,76 @@ mod tests {
                 true,
                 false,
                 FAST,
+                Budget::new(2, Duration::ZERO),
             )
             .await
             .unwrap();
             assert!(r.dry_run);
             assert_eq!((r.added, r.already_listed), (0, 1));
+            assert_eq!((r.selected, r.remaining, r.unknown), (2, 1, 1));
+            assert_eq!(r.series[1].wantable, None);
             let sent = cmds(&server.received_requests().await.unwrap());
-            assert_eq!(sent, vec!["getIndex"]);
+            assert_eq!(sent, vec!["getIndex", "getComic"]);
+        })
+    }
+
+    #[test]
+    fn add_limit_spans_ids_and_reports_remaining() {
+        crate::mock::run(async {
+            let server = MockServer::start().await;
+            reply(
+                &server,
+                "getIndex",
+                None,
+                ok(json!([{"id": "1"}, {"id": "2"}, {"id": "3"}])),
+            )
+            .await;
+            for id in ["1", "2", "3"] {
+                reply(&server, "getComic", Some(id), issues(3, Some(3))).await;
+            }
+            reply(
+                &server,
+                "queueIssue",
+                None,
+                ResponseTemplate::new(200).set_body_string("OK"),
+            )
+            .await;
+            let r = add(
+                "m",
+                &client(&server),
+                &["1".into(), "2".into(), "3".into()],
+                true,
+                true,
+                FAST,
+                Budget::new(4, Duration::ZERO),
+            )
+            .await
+            .unwrap();
+            assert_eq!((r.queued, r.selected, r.remaining, r.failed), (4, 4, 5, 0));
+            let left: Vec<_> = r.series.iter().map(|s| s.remaining).collect();
+            assert_eq!(left, vec![Some(0), Some(2), Some(3)]);
+            let sent = cmds(&server.received_requests().await.unwrap());
+            assert_eq!(sent.iter().filter(|c| *c == "queueIssue").count(), 4);
+        })
+    }
+
+    #[test]
+    fn add_rejects_a_zero_limit() {
+        crate::mock::run(async {
+            let m = Mylar::new("http://127.0.0.1:1", "KEY", None);
+            let err = add(
+                "m",
+                &m,
+                &["1".into()],
+                true,
+                true,
+                FAST,
+                Budget::new(0, Duration::ZERO),
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+            assert!(err.contains("limit"), "{err}");
         })
     }
 }

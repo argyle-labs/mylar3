@@ -478,10 +478,33 @@ pub struct SeriesAddArgs {
     #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
     #[serde(default = "default_true")]
     pub want: bool,
+    /// Issues to queue this run across all ids, each one an indexer search; rerun to queue the `remaining`.
+    #[arg(long, default_value_t = default_want_limit())]
+    #[serde(default = "default_want_limit")]
+    pub limit: usize,
+    /// Milliseconds to wait between searches (minimum 500).
+    #[arg(long, default_value_t = default_want_pace_ms())]
+    #[serde(default = "default_want_pace_ms")]
+    pub pace_ms: u64,
 }
 
 fn default_true() -> bool {
     true
+}
+
+fn default_want_limit() -> usize {
+    50
+}
+
+fn default_want_pace_ms() -> u64 {
+    2000
+}
+
+// Unpaced runs flood the indexers into 429s.
+const MIN_WANT_PACE_MS: u64 = 500;
+
+fn want_pace(pace_ms: u64) -> std::time::Duration {
+    std::time::Duration::from_millis(pace_ms.max(MIN_WANT_PACE_MS))
 }
 
 /// Add series to Mylar's watchlist by ComicVine id, skipping ones already on it, then want their issues.
@@ -502,6 +525,7 @@ async fn mylar3_series_add(args: SeriesAddArgs, ctx: &ToolCtx) -> Result<AddRepo
         args.want,
         !ctx.dry_run(),
         watchlist::IMPORT_POLL,
+        watchlist::Budget::new(args.limit, want_pace(args.pace_ms)),
     )
     .await
 }
@@ -760,6 +784,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn want_pace_clamps_to_minimum() {
+        assert_eq!(
+            want_pace(0),
+            std::time::Duration::from_millis(MIN_WANT_PACE_MS)
+        );
+        assert_eq!(
+            want_pace(499),
+            std::time::Duration::from_millis(MIN_WANT_PACE_MS)
+        );
+        assert_eq!(want_pace(2000), std::time::Duration::from_millis(2000));
+    }
+
     #[tokio::test]
     async fn series_add_requires_admin_with_and_without_dry_run() {
         for (role, dry_run) in [
@@ -772,6 +809,8 @@ mod tests {
                 name: "m".into(),
                 ids: vec!["1".into()],
                 want: true,
+                limit: 50,
+                pace_ms: 0,
             };
             let err = mylar3_series_add(args, &dry_ctx(role, dry_run))
                 .await
