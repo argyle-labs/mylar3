@@ -11,6 +11,16 @@ thread_local! {
 }
 
 pub fn run<T>(fut: impl Future<Output = T>) -> T {
+    with_runtime(tokio::runtime::Builder::new_current_thread(), fut)
+}
+
+pub fn run_paused<T>(fut: impl Future<Output = T>) -> T {
+    let mut b = tokio::runtime::Builder::new_current_thread();
+    b.enable_time().start_paused(true);
+    with_runtime(b, fut)
+}
+
+fn with_runtime<T>(mut b: tokio::runtime::Builder, fut: impl Future<Output = T>) -> T {
     plugin_toolkit::capsink::with_cap_sink(
         Box::new(|cap: &str, req: &str| {
             assert_eq!(cap, "http.request");
@@ -18,12 +28,7 @@ pub fn run<T>(fut: impl Future<Output = T>) -> T {
             let resp = dispatch(req)?;
             serde_json::to_string(&resp).map_err(|e| e.to_string())
         }),
-        || {
-            tokio::runtime::Builder::new_current_thread()
-                .build()
-                .unwrap()
-                .block_on(fut)
-        },
+        || b.build().unwrap().block_on(fut),
     )
 }
 

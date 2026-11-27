@@ -931,6 +931,33 @@ mod tests {
     }
 
     #[test]
+    fn want_paces_between_queues_but_not_before_the_first() {
+        crate::mock::run_paused(async {
+            let server = MockServer::start().await;
+            watchlist(&server).await;
+            queue_ok(&server).await;
+            let pace = Duration::from_secs(30);
+            let start = tokio::time::Instant::now();
+            let r = want(
+                "m",
+                &client(&server),
+                Some("Saga"),
+                false,
+                None,
+                None,
+                Include::default(),
+                100,
+                pace,
+                true,
+            )
+            .await
+            .unwrap();
+            assert_eq!(r.queued, 2);
+            assert_eq!(start.elapsed(), pace * (r.queued as u32 - 1));
+        })
+    }
+
+    #[test]
     fn want_opts_in_to_snatched_and_ignored() {
         crate::mock::run(async {
             let server = MockServer::start().await;
