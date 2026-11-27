@@ -65,7 +65,10 @@ pub struct AddReport {
     pub added: usize,
     pub already_listed: usize,
     pub queued: usize,
-    pub failed: usize,
+    /// Series rows with an error: add refused, never listed, incomplete import or no issues.
+    pub series_failed: usize,
+    /// Issues Mylar's queueIssue refused.
+    pub issues_failed: usize,
     /// Issues this run queues (or, on a dry run, would queue), at most `limit`.
     pub selected: usize,
     /// Known unowned issues left for a later run.
@@ -349,8 +352,8 @@ pub fn build(name: &str, series: Vec<AddRow>, want: bool, execute: bool) -> AddR
         added: series.iter().filter(|s| s.added).count(),
         already_listed: series.iter().filter(|s| s.already_listed).count(),
         queued: issues().filter(|i| i.search_requested).count(),
-        failed: series.iter().filter(|s| s.error.is_some()).count()
-            + issues().filter(|i| i.error.is_some()).count(),
+        series_failed: series.iter().filter(|s| s.error.is_some()).count(),
+        issues_failed: issues().filter(|i| i.error.is_some()).count(),
         selected: series.iter().filter_map(|s| s.selected).sum(),
         remaining: series.iter().filter_map(|s| s.remaining).sum(),
         unknown: series
@@ -566,8 +569,14 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(
-                (r.added, r.already_listed, r.queued, r.failed),
-                (1, 1, 1, 1)
+                (
+                    r.added,
+                    r.already_listed,
+                    r.queued,
+                    r.series_failed,
+                    r.issues_failed
+                ),
+                (1, 1, 1, 0, 1)
             );
             assert!(r.series[0].already_listed && !r.series[0].added);
             let s = &r.series[1];
@@ -598,7 +607,10 @@ mod tests {
             )
             .await
             .unwrap();
-            assert_eq!((r.added, r.queued, r.failed), (1, 0, 0));
+            assert_eq!(
+                (r.added, r.queued, r.series_failed, r.issues_failed),
+                (1, 0, 0, 0)
+            );
             let sent = cmds(&server.received_requests().await.unwrap());
             assert_eq!(sent, vec!["getIndex", "addComic", "getIndex"]);
         })
@@ -623,7 +635,7 @@ mod tests {
             )
             .await
             .unwrap();
-            assert_eq!((r.added, r.failed), (1, 1));
+            assert_eq!((r.added, r.series_failed, r.issues_failed), (1, 1, 0));
             let err = r.series[0].error.as_deref().unwrap();
             assert!(err.contains("re-run mylar3.series.add"), "{err}");
         })
@@ -647,7 +659,7 @@ mod tests {
             )
             .await
             .unwrap();
-            assert_eq!((r.added, r.failed), (0, 1));
+            assert_eq!((r.added, r.series_failed, r.issues_failed), (0, 1, 0));
             let err = r.series[0].error.as_deref().unwrap();
             assert!(err.contains("never appeared on the watchlist"), "{err}");
             let sent = cmds(&server.received_requests().await.unwrap());
@@ -682,8 +694,14 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(
-                (r.added, r.already_listed, r.queued, r.failed),
-                (0, 1, 3, 0)
+                (
+                    r.added,
+                    r.already_listed,
+                    r.queued,
+                    r.series_failed,
+                    r.issues_failed
+                ),
+                (0, 1, 3, 0, 0)
             );
             let sent = cmds(&server.received_requests().await.unwrap());
             assert!(!sent.iter().any(|c| c == "addComic"), "{sent:?}");
@@ -738,9 +756,49 @@ mod tests {
             )
             .await
             .unwrap();
-            assert_eq!((r.added, r.failed), (0, 1));
+            assert_eq!((r.added, r.series_failed, r.issues_failed), (0, 1, 0));
             assert!(r.series[0].error.as_deref().unwrap().contains("bad id"));
         })
+    }
+
+    #[test]
+    fn build_counts_series_and_issue_failures_apart() {
+        let issue = |id: &str, error: Option<&str>| QueuedIssue {
+            issue_id: id.into(),
+            issue_number: None,
+            previous_status: None,
+            search_requested: error.is_none(),
+            error: error.map(Into::into),
+        };
+        let row = |id: &str, issues: Vec<QueuedIssue>, error: Option<&str>| AddRow {
+            comic_id: id.into(),
+            already_listed: false,
+            added: true,
+            series: None,
+            issues,
+            wantable: None,
+            selected: None,
+            remaining: None,
+            error: error.map(Into::into),
+        };
+        let r = build(
+            "m",
+            vec![
+                row("1", vec![], Some("bad id")),
+                row(
+                    "2",
+                    vec![
+                        issue("a", Some("nope")),
+                        issue("b", Some("nope")),
+                        issue("c", None),
+                    ],
+                    None,
+                ),
+            ],
+            true,
+            true,
+        );
+        assert_eq!((r.series_failed, r.issues_failed, r.queued), (1, 2, 1));
     }
 
     fn issues(n: usize, total: Option<u32>) -> ResponseTemplate {
@@ -796,7 +854,10 @@ mod tests {
             )
             .await
             .unwrap();
-            assert_eq!((r.added, r.queued, r.failed), (1, 5, 0));
+            assert_eq!(
+                (r.added, r.queued, r.series_failed, r.issues_failed),
+                (1, 5, 0, 0)
+            );
             let sent = cmds(&server.received_requests().await.unwrap());
             assert_eq!(sent.iter().filter(|c| *c == "getComic").count(), 4);
         })
@@ -820,7 +881,10 @@ mod tests {
             )
             .await
             .unwrap();
-            assert_eq!((r.added, r.queued, r.failed), (1, 3, 1));
+            assert_eq!(
+                (r.added, r.queued, r.series_failed, r.issues_failed),
+                (1, 3, 1, 0)
+            );
             let err = r.series[0].error.as_deref().unwrap();
             assert!(err.contains("incomplete: 3 of 10 issues loaded"), "{err}");
             let sent = cmds(&server.received_requests().await.unwrap());
@@ -848,7 +912,7 @@ mod tests {
             )
             .await
             .unwrap();
-            assert_eq!(r.failed, 1);
+            assert_eq!((r.series_failed, r.issues_failed), (1, 0));
             let err = r.series[0].error.as_deref().unwrap();
             assert!(
                 err.contains("incomplete: 5 of an unknown number of issues loaded"),
@@ -922,7 +986,16 @@ mod tests {
             )
             .await
             .unwrap();
-            assert_eq!((r.queued, r.selected, r.remaining, r.failed), (4, 4, 5, 0));
+            assert_eq!(
+                (
+                    r.queued,
+                    r.selected,
+                    r.remaining,
+                    r.series_failed,
+                    r.issues_failed
+                ),
+                (4, 4, 5, 0, 0)
+            );
             let left: Vec<_> = r.series.iter().map(|s| s.remaining).collect();
             assert_eq!(left, vec![Some(0), Some(2), Some(3)]);
             let sent = cmds(&server.received_requests().await.unwrap());

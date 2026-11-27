@@ -515,7 +515,7 @@ fn want_pace(pace_ms: u64) -> std::time::Duration {
     std::time::Duration::from_millis(pace_ms.max(MIN_WANT_PACE_MS))
 }
 
-/// Add series to Mylar's watchlist by ComicVine id, skipping ones already on it, then want their issues.
+/// Add series to Mylar's watchlist by ComicVine id, skipping ones already on it, then want their issues; series errors and refused issues are counted apart.
 #[orca_tool(
     domain = "mylar3",
     verb = "series.add",
