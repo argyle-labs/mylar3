@@ -124,7 +124,11 @@ fn targets(index: &[Series], series: Option<&str>) -> Result<Vec<(String, Option
 }
 
 async fn read(m: &Mylar, series: Option<&str>) -> Result<Read> {
-    let targets = targets(&m.index().await?, series)?;
+    read_index(m, &m.index().await?, series).await
+}
+
+async fn read_index(m: &Mylar, index: &[Series], series: Option<&str>) -> Result<Read> {
+    let targets = targets(index, series)?;
     let mut out = Read {
         comics: Vec::new(),
         errors: Vec::new(),
@@ -235,7 +239,16 @@ pub fn audit_series(comic_id: &str, series: Option<String>, issues: &[IssueState
 }
 
 pub async fn audit(name: &str, m: &Mylar, series: Option<&str>) -> Result<AuditReport> {
-    let read = read(m, series).await?;
+    audit_index(name, m, &m.index().await?, series).await
+}
+
+pub async fn audit_index(
+    name: &str,
+    m: &Mylar,
+    index: &[Series],
+    series: Option<&str>,
+) -> Result<AuditReport> {
+    let read = read_index(m, index, series).await?;
     let audits: Vec<SeriesAudit> = read
         .comics
         .iter()

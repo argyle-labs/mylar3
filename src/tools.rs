@@ -47,6 +47,10 @@ pub struct StatusArgs {
     #[arg(long, default_value_t = DEFAULT_STUCK_HOURS)]
     #[serde(default = "default_stuck_hours")]
     pub stuck_hours: u32,
+    /// Also audit every watchlist series (one getComic each) for wantable issues and gaps.
+    #[arg(long)]
+    #[serde(default)]
+    pub deep: bool,
 }
 
 fn default_stuck_hours() -> u32 {
@@ -57,7 +61,7 @@ fn default_stuck_hours() -> u32 {
 #[orca_tool(domain = "mylar3", verb = "status", role = "read")]
 async fn mylar3_status(args: StatusArgs, _ctx: &ToolCtx) -> Result<StatusReport> {
     let m = connect(&args.name).await?;
-    status::status(&args.name, &m, args.stuck_hours).await
+    status::status(&args.name, &m, args.stuck_hours, args.deep).await
 }
 
 #[orca_struct(args)]

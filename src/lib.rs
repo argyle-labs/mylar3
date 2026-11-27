@@ -93,7 +93,7 @@ impl ServiceBackend for Mylar3Backend {
             let m = tools::connect(instance)
                 .await
                 .map_err(|e| ServiceError::Other(format!("{e:#}")))?;
-            let s = status::status(instance, &m, tools::DEFAULT_STUCK_HOURS)
+            let s = status::status(instance, &m, tools::DEFAULT_STUCK_HOURS, false)
                 .await
                 .map_err(|e| ServiceError::Transport(format!("{e:#}")))?;
             let mut detail = s.findings.join("; ");

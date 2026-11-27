@@ -5,6 +5,7 @@ use plugin_toolkit::prelude::*;
 use plugin_toolkit::time::Timestamp;
 
 use crate::api::{ConfigIni, IssueState, Mylar, Snatch, Wanted, WantedIssue};
+use crate::series::AuditReport;
 
 const KEYS: &[&str] = &[
     "usenet_retention",
@@ -123,54 +124,62 @@ pub struct StatusReport {
     pub stuck_snatched: StuckSnatched,
     pub search: SearchCheck,
     pub torrents: TorrentCheck,
-    /// Watchlist series with an issue not Downloaded/Archived or a numbering gap.
-    pub incomplete_series: usize,
+    /// Series audit totals; only present when `deep` was requested.
+    pub audit: Option<AuditSummary>,
     /// Why the settings table could not be read.
     pub config_error: Option<String>,
     /// Settings that could not be read (absent from `config.ini` or table unreadable).
     pub unknown: Vec<String>,
     /// Detected drift, one line each.
     pub findings: Vec<String>,
+    /// Informational lines that do not affect `healthy`.
+    pub notes: Vec<String>,
     /// No findings and the settings table was readable.
     pub healthy: bool,
 }
 
-pub async fn status(name: &str, m: &Mylar, stuck_hours: u32) -> Result<StatusReport> {
-    let series = m.index().await?.len();
+#[orca_struct]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditSummary {
+    /// Series with an issue `series.want` can queue.
+    pub wantable_series: usize,
+    pub wantable_issues: usize,
+    /// Series with a whole-number gap that has no issue row.
+    pub gap_series: usize,
+    pub gaps: usize,
+    /// Series whose issues could not be read.
+    pub errors: usize,
+}
+
+pub async fn status(name: &str, m: &Mylar, stuck_hours: u32, deep: bool) -> Result<StatusReport> {
+    let index = m.index().await?;
     let wanted = m.wanted().await?;
     let history = current(m, m.history().await?, stuck_hours, Timestamp::now()).await?;
     let config = m.config().await;
-    let audit = crate::series::audit(name, m, None).await?;
-    let mut report = build(
+    let audit = match deep {
+        true => Some(crate::series::audit_index(name, m, &index, None).await?),
+        false => None,
+    };
+    Ok(build(
         name,
-        series,
+        index.len(),
         &wanted,
         &history,
         config,
+        audit.as_ref(),
         stuck_hours,
         Timestamp::now(),
-    );
-    fold_incomplete(&mut report, audit.incomplete, audit.missing_issues);
-    Ok(report)
+    ))
 }
 
-pub fn fold_incomplete(report: &mut StatusReport, incomplete: usize, missing: usize) {
-    report.incomplete_series = incomplete;
-    if incomplete > 0 {
-        report.findings.push(format!(
-            "incomplete series: {incomplete} ({missing} issues not Downloaded/Archived); \
-             mylar3.series.audit lists them, mylar3.series.want queues them"
-        ));
-        report.healthy = false;
-    }
-}
-
+#[allow(clippy::too_many_arguments)]
 pub fn build(
     name: &str,
     series: usize,
     wanted: &Wanted,
     history: &[Snatch],
     config: Result<ConfigIni>,
+    audit: Option<&AuditReport>,
     stuck_hours: u32,
     now: Timestamp,
 ) -> StatusReport {
@@ -250,6 +259,8 @@ pub fn build(
             fmt_opt(torrents.torrents_enabled),
         ));
     }
+    let mut notes = Vec::new();
+    let audit = audit.map(|a| summarize(a, &mut findings, &mut notes));
 
     StatusReport {
         name: name.to_string(),
@@ -261,11 +272,43 @@ pub fn build(
         stuck_snatched,
         search,
         torrents,
-        incomplete_series: 0,
+        audit,
         config_error,
         unknown,
         findings,
+        notes,
     }
+}
+
+fn summarize(a: &AuditReport, findings: &mut Vec<String>, notes: &mut Vec<String>) -> AuditSummary {
+    let summary = AuditSummary {
+        wantable_series: a.series.iter().filter(|s| !s.missing.is_empty()).count(),
+        wantable_issues: a.missing_issues,
+        gap_series: a.series.iter().filter(|s| !s.gaps.is_empty()).count(),
+        gaps: a.gaps,
+        errors: a.errors.len(),
+    };
+    if summary.wantable_series > 0 {
+        findings.push(format!(
+            "{} series have {} issues not Downloaded/Archived/Snatched/Ignored; \
+             mylar3.series.audit lists them, mylar3.series.want queues them",
+            summary.wantable_series, summary.wantable_issues,
+        ));
+    }
+    if summary.errors > 0 {
+        findings.push(format!(
+            "{} series could not be audited (getComic failed); mylar3.series.audit lists the errors",
+            summary.errors,
+        ));
+    }
+    if summary.gap_series > 0 {
+        notes.push(format!(
+            "{} series have {} numbering gaps with no issue row to queue; \
+             re-adding or searching the series in Mylar, or refreshing its metadata, fills them",
+            summary.gap_series, summary.gaps,
+        ));
+    }
+    summary
 }
 
 pub fn issue_date(i: &WantedIssue) -> Option<String> {
@@ -664,6 +707,7 @@ mod tests {
             &wanted,
             &[],
             Ok(ini(&[("usenet_retention", "3500")])),
+            None,
             24,
             now(),
         );
@@ -686,6 +730,7 @@ mod tests {
             &wanted,
             &[],
             Ok(ini(&[("usenet_retention", "10141")])),
+            None,
             24,
             now(),
         );
@@ -697,6 +742,7 @@ mod tests {
             &wanted,
             &[],
             Ok(ini(&[("usenet_retention", "12000")])),
+            None,
             24,
             now(),
         );
@@ -717,7 +763,16 @@ mod tests {
             issues: vec![issue("2010-01-06", "")],
             annuals: vec![],
         };
-        let s = build("m", 1, &wanted, &[], Err(anyhow!("forms login")), 24, now());
+        let s = build(
+            "m",
+            1,
+            &wanted,
+            &[],
+            Err(anyhow!("forms login")),
+            None,
+            24,
+            now(),
+        );
         assert_eq!(s.config_error.as_deref(), Some("forms login"));
         assert_eq!(s.unknown.len(), KEYS.len());
         assert_eq!(s.retention.usenet_retention_days, None);
@@ -748,6 +803,7 @@ mod tests {
             &Wanted::default(),
             &history,
             Ok(ini(&[])),
+            None,
             24,
             now(),
         );
@@ -758,7 +814,16 @@ mod tests {
             Some("2026-09-02 10:00:00")
         );
         assert_eq!(s.stuck_snatched.sample[0].comic, "C1");
-        let s = build("m", 0, &Wanted::default(), &history, Ok(ini(&[])), 1, now());
+        let s = build(
+            "m",
+            0,
+            &Wanted::default(),
+            &history,
+            Ok(ini(&[])),
+            None,
+            1,
+            now(),
+        );
         assert_eq!(s.stuck_snatched.count, 2);
     }
 
@@ -782,6 +847,7 @@ mod tests {
                 &Wanted::default(),
                 &history,
                 Ok(ini(&[("failed_download_handling", fdh)])),
+                None,
                 24,
                 now(),
             )
@@ -800,6 +866,7 @@ mod tests {
             &Wanted::default(),
             &[],
             Ok(ini(&[("failed_download_handling", "False")])),
+            None,
             24,
             now(),
         );
@@ -818,7 +885,7 @@ mod tests {
             ("enable_check_folder", "False"),
             ("post_processing", "True"),
         ]);
-        let s = build("m", 0, &Wanted::default(), &[], Ok(off), 24, now());
+        let s = build("m", 0, &Wanted::default(), &[], Ok(off), None, 24, now());
         assert_eq!(s.post_processing.nzb_downloader.as_deref(), Some("sabnzbd"));
         assert_eq!(s.post_processing.sab_api_key_set, Some(true));
         assert!(
@@ -828,7 +895,7 @@ mod tests {
         );
 
         let none = ini(&[("newznab", "True"), ("nzb_downloader", "3")]);
-        let s = build("m", 0, &Wanted::default(), &[], Ok(none), 24, now());
+        let s = build("m", 0, &Wanted::default(), &[], Ok(none), None, 24, now());
         assert!(s.findings.iter().any(|f| f.contains("no search providers")));
     }
 
@@ -840,6 +907,7 @@ mod tests {
             &Wanted::default(),
             &[],
             Ok(ini(&[("search_delay", "5")])),
+            None,
             24,
             now(),
         );
@@ -851,6 +919,7 @@ mod tests {
             &Wanted::default(),
             &[],
             Ok(ini(&[("search_delay", "5.0")])),
+            None,
             24,
             now(),
         );
@@ -866,7 +935,7 @@ mod tests {
             ("torrent_downloader", "5"),
             ("qbittorrent_host", "None"),
         ]);
-        let s = build("m", 0, &Wanted::default(), &[], Ok(cfg), 24, now());
+        let s = build("m", 0, &Wanted::default(), &[], Ok(cfg), None, 24, now());
         assert_eq!(s.torrents.downloader.as_deref(), Some("qbittorrent"));
         assert_eq!(s.torrents.client_configured, Some(false));
         assert_eq!(s.torrents.drift, Some(true));
@@ -878,7 +947,7 @@ mod tests {
             ("torrent_downloader", "5"),
             ("qbittorrent_host", "http://10.0.0.16:8080"),
         ]);
-        let s = build("m", 0, &Wanted::default(), &[], Ok(cfg), 24, now());
+        let s = build("m", 0, &Wanted::default(), &[], Ok(cfg), None, 24, now());
         assert_eq!(s.torrents.drift, Some(false));
     }
 
@@ -946,18 +1015,165 @@ mod tests {
         })
     }
 
-    #[test]
-    fn incomplete_series_is_a_finding() {
-        let mut s = build("m", 2, &Wanted::default(), &[], Ok(ini(&[])), 24, now());
-        let before = s.findings.len();
-        fold_incomplete(&mut s, 0, 0);
-        assert_eq!(s.findings.len(), before);
-        fold_incomplete(&mut s, 2, 7);
-        assert_eq!(s.incomplete_series, 2);
-        assert!(!s.healthy);
-        assert!(s
-            .findings
+    async fn fleet(server: &crate::mock::MockServer, comic_ok: bool) {
+        use crate::mock::matchers::{method, path, query_param};
+        use crate::mock::{Mock, ResponseTemplate};
+        use plugin_toolkit::serde_json::json;
+        for (cmd, data) in [
+            ("getIndex", json!([{"id": "1", "name": "Saga"}])),
+            ("getWanted", json!({"issues": [], "annuals": []})),
+            ("getHistory", json!([])),
+        ] {
+            Mock::given(method("GET"))
+                .and(path("/api"))
+                .and(query_param("cmd", cmd))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({"success": true, "data": data})),
+                )
+                .mount(server)
+                .await;
+        }
+        let comic = match comic_ok {
+            true => ResponseTemplate::new(200).set_body_json(json!({
+                "success": true,
+                "data": {"comic": [], "issues": [
+                    {"id": "a", "number": "1", "status": "Downloaded"},
+                    {"id": "b", "number": "2", "status": "Skipped"},
+                    {"id": "c", "number": "4", "status": "Downloaded"}
+                ]}
+            })),
+            false => ResponseTemplate::new(200).set_body_json(json!({
+                "success": false, "error": {"message": "boom"}
+            })),
+        };
+        Mock::given(method("GET"))
+            .and(path("/api"))
+            .and(query_param("cmd", "getComic"))
+            .respond_with(comic)
+            .mount(server)
+            .await;
+    }
+
+    async fn calls(server: &crate::mock::MockServer, cmd: &str) -> usize {
+        server
+            .received_requests()
+            .await
+            .unwrap()
             .iter()
-            .any(|f| f.starts_with("incomplete series: 2 (7 issues")));
+            .filter(|r| r.url.query_pairs().any(|(k, v)| k == "cmd" && v == cmd))
+            .count()
+    }
+
+    #[test]
+    fn shallow_status_skips_the_series_audit() {
+        crate::mock::run(async {
+            let server = crate::mock::MockServer::start().await;
+            fleet(&server, true).await;
+            let m = Mylar::new(&server.uri(), "KEY", None);
+            let s = status("m", &m, 24, false).await.unwrap();
+            assert_eq!(s.audit, None);
+            assert_eq!(calls(&server, "getComic").await, 0);
+            assert_eq!(calls(&server, "getIndex").await, 1);
+        })
+    }
+
+    #[test]
+    fn deep_status_counts_wantable_issues_and_reuses_the_index() {
+        crate::mock::run(async {
+            let server = crate::mock::MockServer::start().await;
+            fleet(&server, true).await;
+            let m = Mylar::new(&server.uri(), "KEY", None);
+            let s = status("m", &m, 24, true).await.unwrap();
+            let a = s.audit.unwrap();
+            assert_eq!((a.wantable_series, a.wantable_issues), (1, 1));
+            assert_eq!((a.gap_series, a.gaps, a.errors), (1, 1, 0));
+            assert_eq!(calls(&server, "getComic").await, 1);
+            assert_eq!(calls(&server, "getIndex").await, 1);
+            assert!(s
+                .findings
+                .iter()
+                .any(|f| f.starts_with("1 series have 1 issues") && f.contains("series.want")));
+            assert!(s.notes.iter().any(|n| n.contains("1 numbering gaps")));
+        })
+    }
+
+    #[test]
+    fn deep_status_surfaces_audit_errors() {
+        crate::mock::run(async {
+            let server = crate::mock::MockServer::start().await;
+            fleet(&server, false).await;
+            let m = Mylar::new(&server.uri(), "KEY", None);
+            let s = status("m", &m, 24, true).await.unwrap();
+            assert_eq!(s.audit.unwrap().errors, 1);
+            assert!(!s.healthy);
+            assert!(s
+                .findings
+                .iter()
+                .any(|f| f.contains("could not be audited")));
+        })
+    }
+
+    fn audit_of(issues: &[(&str, &str)]) -> AuditReport {
+        let rows: Vec<IssueState> = issues
+            .iter()
+            .map(|(n, st)| IssueState {
+                id: Some(format!("i{n}")),
+                number: Some(n.to_string()),
+                status: Some(st.to_string()),
+            })
+            .collect();
+        crate::series::build_audit(
+            "m",
+            vec![crate::series::audit_series("1", None, &rows)],
+            Vec::new(),
+        )
+    }
+
+    #[test]
+    fn gaps_alone_keep_status_healthy() {
+        let a = audit_of(&[("1", "Downloaded"), ("3", "Downloaded")]);
+        let s = build(
+            "m",
+            1,
+            &Wanted::default(),
+            &[],
+            Ok(ini(&[])),
+            Some(&a),
+            24,
+            now(),
+        );
+        assert_eq!(s.audit.as_ref().unwrap().gaps, 1);
+        assert_eq!(s.notes.len(), 1);
+        assert!(s.findings.iter().all(|f| !f.contains("series.want")));
+        let clean = build(
+            "m",
+            1,
+            &Wanted::default(),
+            &[],
+            Ok(ini(&[])),
+            None,
+            24,
+            now(),
+        );
+        assert_eq!(s.findings, clean.findings);
+        assert_eq!(s.healthy, clean.healthy);
+    }
+
+    #[test]
+    fn wantable_issues_make_status_unhealthy() {
+        let a = audit_of(&[("1", "Downloaded"), ("2", "Wanted")]);
+        let s = build(
+            "m",
+            1,
+            &Wanted::default(),
+            &[],
+            Ok(ini(&[])),
+            Some(&a),
+            24,
+            now(),
+        );
+        assert!(!s.healthy);
+        assert!(s.notes.is_empty());
     }
 }
