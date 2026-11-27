@@ -11,6 +11,8 @@ const HAVE: &[&str] = &["Downloaded", "Archived"];
 const SNATCHED: &str = "Snatched";
 const IGNORED: &str = "Ignored";
 const READ_CONCURRENCY: usize = 4;
+const MAX_GAP_RANGES: usize = 50;
+const SPARSE_SLACK: i64 = 10;
 
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +30,25 @@ pub struct MissingIssue {
 }
 
 #[orca_struct]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NumberRange {
+    pub from: i64,
+    pub to: i64,
+}
+
+#[orca_struct]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Gaps {
+    /// Runs of whole numbers with no issue row, at most `MAX_GAP_RANGES`.
+    pub ranges: Vec<NumberRange>,
+    /// Whole numbers missing across every range, including any truncated away.
+    pub missing: usize,
+    pub truncated: bool,
+    /// Numbering spans far more than the issue count, so gaps are not listed.
+    pub renumbered_or_sparse: Option<NumberRange>,
+}
+
+#[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeriesAudit {
     pub comic_id: String,
@@ -40,8 +61,8 @@ pub struct SeriesAudit {
     pub in_flight: Vec<MissingIssue>,
     /// Issues the user marked Ignored.
     pub ignored: Vec<MissingIssue>,
-    /// Whole numbers between the lowest and highest whole-numbered issue with no issue row.
-    pub gaps: Vec<i64>,
+    /// Non-negative whole numbers between the lowest and highest issue with no issue row.
+    pub gaps: Gaps,
     pub complete: bool,
 }
 
@@ -64,6 +85,8 @@ pub struct AuditReport {
     pub in_flight_issues: usize,
     pub ignored_issues: usize,
     pub gaps: usize,
+    /// Series whose numbering is too sparse to list gaps.
+    pub renumbered_or_sparse: usize,
     pub by_status: Vec<StatusCount>,
     pub series: Vec<SeriesAudit>,
     /// Series whose issues could not be read.
@@ -102,23 +125,24 @@ pub struct WantReport {
 }
 
 struct Read {
-    comics: Vec<(String, Option<String>, Vec<IssueState>)>,
+    comics: Vec<(Target, Vec<IssueState>)>,
     errors: Vec<SeriesError>,
 }
 
-fn targets(index: &[Series], series: Option<&str>) -> Result<Vec<(String, Option<String>)>> {
+type Target = (String, Option<String>, Option<usize>);
+
+fn targets(index: &[Series], series: Option<&str>) -> Result<Vec<Target>> {
     match series {
         Some(s) => {
             let id = issues::match_series(index, s)?;
-            let name = index
-                .iter()
-                .find(|x| x.id.as_deref() == Some(id.as_str()))
-                .and_then(|x| x.name.clone());
-            Ok(vec![(id, name)])
+            let found = index.iter().find(|x| x.id.as_deref() == Some(id.as_str()));
+            let name = found.and_then(|x| x.name.clone());
+            let total = found.and_then(|x| x.total_issues);
+            Ok(vec![(id, name, total)])
         }
         None => Ok(index
             .iter()
-            .filter_map(|x| x.id.clone().map(|id| (id, x.name.clone())))
+            .filter_map(|x| x.id.clone().map(|id| (id, x.name.clone(), x.total_issues)))
             .collect()),
     }
 }
@@ -134,10 +158,14 @@ async fn read_index(m: &Mylar, index: &[Series], series: Option<&str>) -> Result
         errors: Vec::new(),
     };
     for chunk in targets.chunks(READ_CONCURRENCY) {
-        let got = reactor::join_all(chunk.iter().map(|(id, _)| m.comic(id))).await;
-        for ((id, name), c) in chunk.iter().zip(got) {
+        let got = reactor::join_all(chunk.iter().map(|(id, _, _)| m.comic(id))).await;
+        for ((id, name, total), c) in chunk.iter().zip(got) {
             match c {
-                Ok(c) => out.comics.push((id.clone(), name.clone(), c.issues)),
+                Ok(c) => {
+                    let total = c.comic.first().and_then(|x| x.total_issues).or(*total);
+                    out.comics
+                        .push(((id.clone(), name.clone(), total), c.issues))
+                }
                 Err(e) => out.errors.push(SeriesError {
                     comic_id: id.clone(),
                     series: name.clone(),
@@ -206,31 +234,61 @@ fn counts<'a>(statuses: impl Iterator<Item = &'a str>) -> Vec<StatusCount> {
         .collect()
 }
 
-pub fn gaps(issues: &[IssueState]) -> Vec<i64> {
+pub fn gaps(issues: &[IssueState], total_issues: Option<usize>) -> Gaps {
     let whole: BTreeSet<i64> = issues
         .iter()
         .filter_map(|i| i.number.as_deref()?.trim().parse().ok())
+        .filter(|n| *n >= 0)
         .collect();
-    match (whole.first(), whole.last()) {
-        (Some(&lo), Some(&hi)) => (lo..=hi).filter(|n| !whole.contains(n)).collect(),
-        _ => Vec::new(),
+    let (Some(&lo), Some(&hi)) = (whole.first(), whole.last()) else {
+        return Gaps::default();
+    };
+    // A legacy renumbering (1 then 700) or one bad metadata row spans far
+    // more numbers than the series has issues; listing those holes is noise.
+    let count = total_issues.unwrap_or(issues.len()).max(whole.len()) as i64;
+    if hi - lo + 1 > 2 * count + SPARSE_SLACK {
+        return Gaps {
+            renumbered_or_sparse: Some(NumberRange { from: lo, to: hi }),
+            ..Gaps::default()
+        };
     }
+    let mut out = Gaps::default();
+    for (&a, &b) in whole.iter().zip(whole.iter().skip(1)) {
+        if b - a < 2 {
+            continue;
+        }
+        out.missing += (b - a - 1) as usize;
+        if out.ranges.len() == MAX_GAP_RANGES {
+            out.truncated = true;
+        } else {
+            out.ranges.push(NumberRange {
+                from: a + 1,
+                to: b - 1,
+            });
+        }
+    }
+    out
 }
 
-pub fn audit_series(comic_id: &str, series: Option<String>, issues: &[IssueState]) -> SeriesAudit {
+pub fn audit_series(
+    comic_id: &str,
+    series: Option<String>,
+    total_issues: Option<usize>,
+    issues: &[IssueState],
+) -> SeriesAudit {
     let statuses: Vec<String> = issues.iter().map(status_of).collect();
     let missing: Vec<MissingIssue> = issues
         .iter()
         .filter(|i| wantable(i, Include::default()))
         .map(row)
         .collect();
-    let gaps = gaps(issues);
+    let gaps = gaps(issues, total_issues);
     SeriesAudit {
         comic_id: comic_id.to_string(),
         series,
         total_issues: issues.len(),
         by_status: counts(statuses.iter().map(String::as_str)),
-        complete: missing.is_empty() && gaps.is_empty(),
+        complete: missing.is_empty() && gaps.missing == 0,
         missing,
         in_flight: with_status(issues, SNATCHED),
         ignored: with_status(issues, IGNORED),
@@ -252,7 +310,7 @@ pub async fn audit_index(
     let audits: Vec<SeriesAudit> = read
         .comics
         .iter()
-        .map(|(id, n, issues)| audit_series(id, n.clone(), issues))
+        .map(|((id, n, total), issues)| audit_series(id, n.clone(), *total, issues))
         .collect();
     Ok(build_audit(name, audits, read.errors))
 }
@@ -269,7 +327,11 @@ pub fn build_audit(name: &str, series: Vec<SeriesAudit>, errors: Vec<SeriesError
         missing_issues: series.iter().map(|s| s.missing.len()).sum(),
         in_flight_issues: series.iter().map(|s| s.in_flight.len()).sum(),
         ignored_issues: series.iter().map(|s| s.ignored.len()).sum(),
-        gaps: series.iter().map(|s| s.gaps.len()).sum(),
+        gaps: series.iter().map(|s| s.gaps.missing).sum(),
+        renumbered_or_sparse: series
+            .iter()
+            .filter(|s| s.gaps.renumbered_or_sparse.is_some())
+            .count(),
         by_status: by
             .into_iter()
             .map(|(status, count)| StatusCount { status, count })
@@ -340,7 +402,7 @@ pub async fn want(
     let picked: Vec<_> = read
         .comics
         .iter()
-        .flat_map(|(comic_id, series, issues)| {
+        .flat_map(|((comic_id, series, _), issues)| {
             pick(issues, from, to, include)
                 .filter_map(move |i| Some((comic_id, series, i, i.id.clone()?)))
         })
@@ -483,8 +545,79 @@ mod tests {
             issue("d", "006", "Downloaded"),
             issue("e", "AU", "Downloaded"),
         ];
-        assert_eq!(gaps(&issues), vec![2, 4, 5]);
-        assert!(gaps(&[issue("x", "AU", "Wanted")]).is_empty());
+        let g = gaps(&issues, None);
+        assert_eq!(
+            g.ranges,
+            vec![
+                NumberRange { from: 2, to: 2 },
+                NumberRange { from: 4, to: 5 }
+            ]
+        );
+        assert_eq!(
+            (g.missing, g.truncated, g.renumbered_or_sparse),
+            (3, false, None)
+        );
+        assert_eq!(gaps(&[issue("x", "AU", "Wanted")], None), Gaps::default());
+    }
+
+    fn numbered(numbers: impl IntoIterator<Item = i64>) -> Vec<IssueState> {
+        numbers
+            .into_iter()
+            .map(|n| issue(&n.to_string(), &n.to_string(), "Downloaded"))
+            .collect()
+    }
+
+    #[test]
+    fn legacy_renumbering_is_sparse_not_hundreds_of_gaps() {
+        let g = gaps(&numbered([1, 700]), None);
+        assert!(g.ranges.is_empty());
+        assert_eq!(g.missing, 0);
+        assert_eq!(
+            g.renumbered_or_sparse,
+            Some(NumberRange { from: 1, to: 700 })
+        );
+    }
+
+    #[test]
+    fn one_outlier_row_is_sparse_without_allocating_its_span() {
+        let mut rows = numbered(1..=20);
+        rows.push(issue("x", "2019", "Downloaded"));
+        let g = gaps(&rows, Some(21));
+        assert!(g.ranges.is_empty());
+        assert_eq!(
+            g.renumbered_or_sparse,
+            Some(NumberRange { from: 1, to: 2019 })
+        );
+        rows.push(issue("y", "1000000", "Downloaded"));
+        assert!(gaps(&rows, None).renumbered_or_sparse.is_some());
+    }
+
+    #[test]
+    fn negative_numbers_are_ignored() {
+        let mut rows = numbered([1, 2, 4]);
+        rows.push(issue("n", "-1", "Downloaded"));
+        let g = gaps(&rows, None);
+        assert_eq!(g.ranges, vec![NumberRange { from: 3, to: 3 }]);
+        assert_eq!(g.missing, 1);
+    }
+
+    #[test]
+    fn total_issues_widens_the_sparse_threshold() {
+        let rows = numbered([1, 40]);
+        assert!(gaps(&rows, None).renumbered_or_sparse.is_some());
+        let g = gaps(&rows, Some(40));
+        assert_eq!(g.renumbered_or_sparse, None);
+        assert_eq!(g.ranges, vec![NumberRange { from: 2, to: 39 }]);
+    }
+
+    #[test]
+    fn gap_ranges_are_capped_and_flag_truncation() {
+        let n = MAX_GAP_RANGES as i64 + 5;
+        let g = gaps(&numbered((0..=n).map(|i| i * 2)), None);
+        assert_eq!(g.ranges.len(), MAX_GAP_RANGES);
+        assert!(g.truncated);
+        assert_eq!(g.missing, n as usize);
+        assert_eq!(g.ranges[0], NumberRange { from: 1, to: 1 });
     }
 
     #[test]
@@ -492,6 +625,7 @@ mod tests {
         let a = audit_series(
             "100",
             Some("Saga".into()),
+            None,
             &[
                 issue("1", "1", "Downloaded"),
                 issue("2", "2", "Skipped"),
@@ -517,6 +651,7 @@ mod tests {
         let held = audit_series(
             "1",
             None,
+            None,
             &[
                 issue("1", "1", "Downloaded"),
                 issue("2", "2", "Snatched"),
@@ -533,7 +668,7 @@ mod tests {
                 .count,
             1
         );
-        let full = audit_series("1", None, &[issue("1", "1", "Downloaded")]);
+        let full = audit_series("1", None, None, &[issue("1", "1", "Downloaded")]);
         assert!(full.complete);
     }
 
@@ -552,7 +687,7 @@ mod tests {
             assert_eq!(r.errors.len(), 1);
             assert_eq!(r.errors[0].comic_id, "300");
             let saga = r.series.iter().find(|s| s.comic_id == "100").unwrap();
-            assert_eq!(saga.gaps, vec![3]);
+            assert_eq!(saga.gaps.ranges, vec![NumberRange { from: 3, to: 3 }]);
             assert_eq!(
                 r.by_status
                     .iter()

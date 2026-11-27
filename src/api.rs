@@ -20,6 +20,18 @@ pub struct Series {
     pub id: Option<String>,
     #[serde(default)]
     pub name: Option<String>,
+    #[serde(default, rename = "totalIssues", deserialize_with = "lenient_count")]
+    pub total_issues: Option<usize>,
+}
+
+fn lenient_count<'de, D: plugin_toolkit::serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<usize>, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Number(n) => n.as_u64().map(|n| n as usize),
+        serde_json::Value::String(s) => s.trim().parse().ok(),
+        _ => None,
+    })
 }
 
 #[derive(Debug, Clone, Deserialize)]

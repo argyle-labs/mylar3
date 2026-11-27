@@ -147,6 +147,8 @@ pub struct AuditSummary {
     /// Series with a whole-number gap that has no issue row.
     pub gap_series: usize,
     pub gaps: usize,
+    /// Series whose numbering spans far more than its issue count, so gaps are not listed.
+    pub renumbered_or_sparse: usize,
     /// Series whose issues could not be read.
     pub errors: usize,
 }
@@ -284,8 +286,9 @@ fn summarize(a: &AuditReport, findings: &mut Vec<String>, notes: &mut Vec<String
     let summary = AuditSummary {
         wantable_series: a.series.iter().filter(|s| !s.missing.is_empty()).count(),
         wantable_issues: a.missing_issues,
-        gap_series: a.series.iter().filter(|s| !s.gaps.is_empty()).count(),
+        gap_series: a.series.iter().filter(|s| s.gaps.missing > 0).count(),
         gaps: a.gaps,
+        renumbered_or_sparse: a.renumbered_or_sparse,
         errors: a.errors.len(),
     };
     if summary.wantable_series > 0 {
@@ -306,6 +309,13 @@ fn summarize(a: &AuditReport, findings: &mut Vec<String>, notes: &mut Vec<String
             "{} series have {} numbering gaps with no issue row to queue; \
              re-adding or searching the series in Mylar, or refreshing its metadata, fills them",
             summary.gap_series, summary.gaps,
+        ));
+    }
+    if summary.renumbered_or_sparse > 0 {
+        notes.push(format!(
+            "{} series number far past their issue count (legacy renumbering or a bad metadata row), \
+             so their gaps are not listed; mylar3.series.audit shows each span",
+            summary.renumbered_or_sparse,
         ));
     }
     summary
@@ -1125,7 +1135,7 @@ mod tests {
             .collect();
         crate::series::build_audit(
             "m",
-            vec![crate::series::audit_series("1", None, &rows)],
+            vec![crate::series::audit_series("1", None, None, &rows)],
             Vec::new(),
         )
     }
