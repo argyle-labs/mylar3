@@ -23,6 +23,8 @@ generic `service.*` surface. Runtimes: **docker,podman,lxc**.
 - [x] `issue.queue` — mark an issue Wanted, search requested (API `queueIssue`), by IssueID or series + issue number (`getIndex` + `getComic`); `--annual` queues the series' annual via web `/queueit?mode=want_ann`; a story-arc id (`StoryArcID_IssueArcID`) + series + issue number queues via web `/queueit?mode=readlist` after `getStoryArc`, and a bare story-arc id is refused; executes by default, `dryRun` previews
 - [x] `issue.fail` — fail an issue's Snatched release (web `/failed_handling`) so Mylar's search skips it; the issue stays Failed, and with `failed_auto` Mylar requests a search skipping that release; re-reads the issue and errors if unchanged; refuses annuals, story-arc ids, `failed_download_handling` off, or no Snatched grab
 - [x] `wanted.list` — Wanted issues and annuals with ComicID/IssueID (API `getWanted`), paged
+- [x] `series.search` — ComicVine candidates for a series name (API `findComic`): ComicVine id, name, year, publisher, issue count; 180s timeout with an error naming Mylar's busy search queue
+- [x] `series.add` — add series to the watchlist by ComicVine id, one or many (API `addComic`), skipping ids already on it (`getIndex`); then, unless `--want false`, marks each added series' issues not Downloaded/Archived Wanted and requests a search (`getComic` + `queueIssue`); per-series and per-issue rows; executes by default, `dryRun` previews
 
 ## Provided generically by orca (NO code here)
 - `deploy` — `service.deploy` → `deploy_target.launch(WorkloadSpec)`

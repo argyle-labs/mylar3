@@ -8,6 +8,7 @@ use crate::logs::{self, LogsReport};
 use crate::reconcile::{self, ReconcileReport, ResolveReport};
 use crate::remediate::{self, BacklogProcess, ConfigureReport};
 use crate::status::{self, StatusReport};
+use crate::watchlist::{self, AddReport, SearchReport};
 
 #[endpoint_resource(plugin = "mylar3")]
 pub struct Mylar3Endpoint {
@@ -448,6 +449,55 @@ async fn mylar3_wanted_list(args: WantedArgs, _ctx: &ToolCtx) -> Result<WantedRe
     issues::wanted(&args.name, &m, args.offset, args.limit).await
 }
 
+#[orca_struct(args)]
+pub struct SeriesSearchArgs {
+    /// Registered mylar3 endpoint name.
+    #[arg(long)]
+    pub name: String,
+    /// Series name to look up on ComicVine.
+    #[arg(long)]
+    pub query: String,
+}
+
+/// Search ComicVine through Mylar for series to add, with each candidate's ComicVine id.
+#[orca_tool(domain = "mylar3", verb = "series.search", role = "read")]
+async fn mylar3_series_search(args: SeriesSearchArgs, _ctx: &ToolCtx) -> Result<SearchReport> {
+    let m = connect(&args.name).await?;
+    watchlist::search(&args.name, &m, &args.query).await
+}
+
+#[orca_struct(args)]
+pub struct SeriesAddArgs {
+    /// Registered mylar3 endpoint name.
+    #[arg(long)]
+    pub name: String,
+    /// ComicVine volume ids (`12345` or `4050-12345`), repeated or comma-separated.
+    #[arg(long = "id", required = true, num_args = 1..)]
+    pub ids: Vec<String>,
+    /// Mark each added series' issues not Downloaded/Archived Wanted and request a search.
+    #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+    #[serde(default = "default_true")]
+    pub want: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Add series to Mylar's watchlist by ComicVine id, skipping ones already on it, then want their issues.
+#[orca_tool(
+    domain = "mylar3",
+    verb = "series.add",
+    role = "admin",
+    execute_gated = false,
+    dry_run_aware = true
+)]
+async fn mylar3_series_add(args: SeriesAddArgs, ctx: &ToolCtx) -> Result<AddReport> {
+    execute::require_admin("mylar3.series.add", ctx)?;
+    let m = connect(&args.name).await?;
+    watchlist::add(&args.name, &m, &args.ids, args.want, !ctx.dry_run()).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -495,6 +545,7 @@ mod tests {
             "mylar3.snatched.resolve",
             "mylar3.configure",
             "mylar3.backlog.process",
+            "mylar3.series.add",
         ] {
             assert!(aware.contains(&n), "{n}");
         }
@@ -698,6 +749,27 @@ mod tests {
                 .unwrap_err()
                 .to_string();
             assert!(err.starts_with("mylar3.issue.fail"), "{err}");
+        }
+    }
+
+    #[tokio::test]
+    async fn series_add_requires_admin_with_and_without_dry_run() {
+        for (role, dry_run) in [
+            (Some("user"), false),
+            (Some("user"), true),
+            (None, false),
+            (None, true),
+        ] {
+            let args = SeriesAddArgs {
+                name: "m".into(),
+                ids: vec!["1".into()],
+                want: true,
+            };
+            let err = mylar3_series_add(args, &dry_ctx(role, dry_run))
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.starts_with("mylar3.series.add"), "{err}");
         }
     }
 }

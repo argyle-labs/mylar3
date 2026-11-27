@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use plugin_toolkit::prelude::*;
 use plugin_toolkit::reqwest::header::HeaderValue;
@@ -104,6 +105,24 @@ pub struct ArcIssue {
     pub issue_date: Option<String>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(crate = "plugin_toolkit::serde")]
+pub struct FoundComic {
+    #[serde(default)]
+    pub comicid: Option<serde_json::Value>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub comicyear: Option<serde_json::Value>,
+    #[serde(default)]
+    pub publisher: Option<String>,
+    #[serde(default)]
+    pub issues: Option<serde_json::Value>,
+}
+
+/// findComic blocks while Mylar's search queue runs, and ComicVine paging is slow.
+pub const FIND_COMIC_TIMEOUT: Duration = Duration::from_secs(180);
+
 #[derive(Deserialize)]
 #[serde(crate = "plugin_toolkit::serde")]
 struct Envelope<T> {
@@ -196,11 +215,24 @@ impl Mylar {
     }
 
     async fn api_raw(&self, cmd: &str, params: &[(&str, &str)]) -> Result<ResponseBody> {
+        self.api_raw_within(cmd, params, None).await
+    }
+
+    async fn api_raw_within(
+        &self,
+        cmd: &str,
+        params: &[(&str, &str)],
+        timeout: Option<Duration>,
+    ) -> Result<ResponseBody> {
         let mut query = vec![("apikey", self.api_key.as_str()), ("cmd", cmd)];
         query.extend_from_slice(params);
         let url = format!("{}/api?{}", self.base, form_encode(&query));
         let what = format!("mylar {cmd}");
-        let (status, body) = self.send(self.http.get(url), &what).await?;
+        let mut req = self.http.get(url);
+        if let Some(t) = timeout {
+            req = req.timeout(t);
+        }
+        let (status, body) = self.send(req, &what).await?;
         self.success(&what, status, body)
     }
 
@@ -244,7 +276,12 @@ impl Mylar {
         cmd: &str,
         params: &[(&str, &str)],
     ) -> Result<T> {
-        let json = match self.api_raw(cmd, params).await? {
+        let body = self.api_raw(cmd, params).await?;
+        self.decode(cmd, body)
+    }
+
+    fn decode<T: for<'de> Deserialize<'de>>(&self, cmd: &str, body: ResponseBody) -> Result<T> {
+        let json = match body {
             ResponseBody::Json { json } => json,
             ResponseBody::Text { text } => {
                 bail!("mylar {cmd}: non-JSON reply: {}", clip(&self.redact(&text)))
@@ -313,6 +350,42 @@ impl Mylar {
             );
         }
         Ok(text)
+    }
+
+    pub async fn find_comic(&self, name: &str) -> Result<Vec<FoundComic>> {
+        let body = self
+            .api_raw_within("findComic", &[("name", name)], Some(FIND_COMIC_TIMEOUT))
+            .await
+            .map_err(|e| {
+                anyhow!(
+                    "{e:#}; findComic gave no answer within {}s: Mylar blocks it while its \
+                     search queue runs, so retry once the queue drains",
+                    FIND_COMIC_TIMEOUT.as_secs()
+                )
+            })?;
+        self.decode("findComic", body)
+    }
+
+    pub async fn add_comic(&self, comic_id: &str) -> Result<()> {
+        match self.api_raw("addComic", &[("id", comic_id)]).await? {
+            ResponseBody::Json { json } => {
+                if let Some(msg) = json
+                    .get("error")
+                    .and_then(|e| e.get("message"))
+                    .and_then(|m| m.as_str())
+                {
+                    bail!("mylar addComic refused: {}", self.redact(msg));
+                }
+                if json.get("success") == Some(&serde_json::Value::Bool(false)) {
+                    bail!(
+                        "mylar addComic refused: {}",
+                        clip(&self.redact(&json.to_string()))
+                    );
+                }
+                Ok(())
+            }
+            ResponseBody::Text { .. } => Ok(()),
+        }
     }
 
     pub async fn queue_issue(&self, issue_id: &str) -> Result<()> {
