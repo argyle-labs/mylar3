@@ -115,18 +115,26 @@ pub fn comic_ids(ids: &[String]) -> Result<Vec<String>> {
         if id.is_empty() {
             continue;
         }
-        let id = id.strip_prefix("4050-").unwrap_or(id);
-        if !id.bytes().all(|b| b.is_ascii_digit()) {
-            bail!("'{raw}' is not a ComicVine volume id");
+        let id = id.strip_prefix("4050-").unwrap_or(id).trim();
+        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+            bail!("'{}' is not a ComicVine volume id", raw.trim());
         }
-        if seen.insert(id.to_string()) {
-            out.push(id.to_string());
+        let id = canonical(id);
+        if seen.insert(id.clone()) {
+            out.push(id);
         }
     }
     if out.is_empty() {
         bail!("give at least one ComicVine id");
     }
     Ok(out)
+}
+
+fn canonical(id: &str) -> String {
+    match id.trim_start_matches('0') {
+        "" => "0".to_string(),
+        id => id.to_string(),
+    }
 }
 
 /// How long `add` waits for Mylar's background ComicVine import to fill in a series.
@@ -171,7 +179,7 @@ async fn listed(m: &Mylar, comic_id: &str, poll: Poll) -> Result<()> {
         if m.index()
             .await?
             .iter()
-            .any(|s| s.id.as_deref() == Some(comic_id))
+            .any(|s| s.id.as_deref().map(canonical).as_deref() == Some(comic_id))
         {
             return Ok(());
         }
@@ -277,7 +285,12 @@ pub async fn add(
     if budget.limit == 0 {
         bail!("limit must be at least 1");
     }
-    let on_list: BTreeSet<String> = m.index().await?.into_iter().filter_map(|s| s.id).collect();
+    let on_list: BTreeSet<String> = m
+        .index()
+        .await?
+        .into_iter()
+        .filter_map(|s| s.id.as_deref().map(canonical))
+        .collect();
     let mut rows = Vec::new();
     for id in ids {
         let mut row = AddRow {
@@ -407,6 +420,43 @@ mod tests {
         assert_eq!(ids, vec!["12345", "678"]);
         assert!(comic_ids(&["Saga".into()]).is_err());
         assert!(comic_ids(&[" ".into()]).is_err());
+    }
+
+    #[test]
+    fn ids_reject_a_bare_volume_prefix() {
+        let err = comic_ids(&["4050-".into()]).unwrap_err().to_string();
+        assert!(err.contains("'4050-'"), "{err}");
+        assert!(comic_ids(&["4050- ".into(), "1".into()]).is_err());
+    }
+
+    #[test]
+    fn ids_dedupe_on_canonical_form() {
+        let ids = comic_ids(&["012345, 12345".into(), "4050-0012345".into()]).unwrap();
+        assert_eq!(ids, vec!["12345"]);
+        assert_eq!(comic_ids(&["000".into()]).unwrap(), vec!["0"]);
+    }
+
+    #[test]
+    fn add_detects_a_listed_id_with_leading_zeros() {
+        crate::mock::run(async {
+            let server = MockServer::start().await;
+            reply(&server, "getIndex", None, ok(json!([{"id": "002"}]))).await;
+            let r = add(
+                "m",
+                &client(&server),
+                &["2".into()],
+                false,
+                true,
+                FAST,
+                Budget::new(100, Duration::ZERO),
+                Include::default(),
+            )
+            .await
+            .unwrap();
+            assert_eq!((r.added, r.already_listed), (0, 1));
+            let sent = cmds(&server.received_requests().await.unwrap());
+            assert!(!sent.iter().any(|c| c == "addComic"), "{sent:?}");
+        })
     }
 
     #[test]
