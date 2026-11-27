@@ -36,12 +36,27 @@ log() { printf '%s %s\n' "$(date '+%F %T')" "$*"; }
 o() { orca "$@" 2>/dev/null; }
 
 wanted() {
-  o mylar3 wanted list "name=$endpoint" limit=1000 | jq -c '.issues[]'
+  local out try
+  for try in 1 2 3 4 5; do
+    if out=$(o mylar3 wanted list "name=$endpoint" limit=1000) && jq -e '.issues' >/dev/null <<<"$out"; then
+      jq -c '.issues[]' <<<"$out"
+      return 0
+    fi
+    sleep $((try * 15))
+  done
+  return 1
 }
 
 handling() {
-  o mylar3 configure "name=$endpoint" "failed_download_handling=$1" | jq -e '.verified == true or .in_sync == true' >/dev/null \
-    || { log "could not verify failed_download_handling=$1, stopping"; exit 1; }
+  local try
+  for try in 1 2 3 4 5; do
+    if o mylar3 configure "name=$endpoint" "failed_download_handling=$1" | jq -e '.verified == true or .in_sync == true' >/dev/null; then
+      return 0
+    fi
+    sleep $((try * 15))
+  done
+  log "could not verify failed_download_handling=$1, stopping"
+  exit 1
 }
 
 deadline=$(( $(date +%s) + max_secs ))
@@ -57,7 +72,8 @@ if [ ${#series[@]} -gt 0 ]; then
   filter="select(.series as \$n | $(printf '%s\n' "${series[@]}" | jq -R . | jq -sc .) | index(\$n))"
 fi
 
-mapfile -t todo < <(wanted | jq -c "$filter")
+listing=$(wanted) || { log "could not read the Wanted list, stopping"; exit 1; }
+mapfile -t todo < <(jq -c "$filter" <<<"$listing")
 log "${#todo[@]} wanted issue(s) to search"
 
 n=0
@@ -76,7 +92,10 @@ for row in "${todo[@]}"; do
   while [ "$waited" -lt "$grab_timeout" ]; do
     sleep 20
     waited=$((waited + 20))
-    if ! wanted | jq -e --arg id "$id" 'select(.issue_id == $id)' >/dev/null; then
+    if ! now=$(wanted); then
+      continue
+    fi
+    if ! jq -e --arg id "$id" 'select(.issue_id == $id)' >/dev/null <<<"$now"; then
       result="grabbed after ${waited}s"
       break
     fi
