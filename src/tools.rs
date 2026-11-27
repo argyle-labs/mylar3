@@ -471,7 +471,7 @@ pub struct SeriesAddArgs {
     /// Registered mylar3 endpoint name.
     #[arg(long)]
     pub name: String,
-    /// ComicVine volume ids (`12345` or `4050-12345`), repeated or comma-separated.
+    /// ComicVine volume ids (`12345`, `4050-12345`, or a ComicVine volume URL), repeated or comma-separated.
     #[arg(long = "id", required = true, num_args = 1..)]
     pub ids: Vec<String>,
     /// Mark each added series' issues not Downloaded/Archived/Snatched/Ignored Wanted and request a search.

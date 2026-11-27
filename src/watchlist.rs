@@ -109,7 +109,8 @@ pub async fn search(name: &str, m: &Mylar, query: &str) -> Result<SearchReport> 
     })
 }
 
-/// Accepts a bare ComicVine id or the `4050-` volume form ComicVine URLs carry.
+/// Accepts a bare ComicVine id (`12345`), the volume form (`4050-12345`), or a full
+/// ComicVine volume URL (`https://comicvine.gamespot.com/invincible/4050-17993/`).
 pub fn comic_ids(ids: &[String]) -> Result<Vec<String>> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
@@ -118,6 +119,11 @@ pub fn comic_ids(ids: &[String]) -> Result<Vec<String>> {
         if id.is_empty() {
             continue;
         }
+        let id = if id.starts_with("http://") || id.starts_with("https://") {
+            volume_from_url(id)?
+        } else {
+            id
+        };
         let id = id.strip_prefix("4050-").unwrap_or(id).trim();
         if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
             bail!("'{}' is not a ComicVine volume id", raw.trim());
@@ -131,6 +137,14 @@ pub fn comic_ids(ids: &[String]) -> Result<Vec<String>> {
         bail!("give at least one ComicVine id");
     }
     Ok(out)
+}
+
+fn volume_from_url(url: &str) -> Result<&str> {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    match path.split('/').find(|seg| seg.starts_with("4050-")) {
+        Some(seg) => Ok(seg),
+        None => bail!("'{url}' is not a ComicVine volume URL; give a volume (4050-) URL or id"),
+    }
 }
 
 fn canonical(id: &str) -> String {
@@ -423,6 +437,28 @@ mod tests {
         assert_eq!(ids, vec!["12345", "678"]);
         assert!(comic_ids(&["Saga".into()]).is_err());
         assert!(comic_ids(&[" ".into()]).is_err());
+    }
+
+    #[test]
+    fn ids_accept_comicvine_volume_urls() {
+        let ids = comic_ids(&[
+            "https://comicvine.gamespot.com/invincible/4050-17993/".into(),
+            "http://comicvine.gamespot.com/saga/4050-48771".into(),
+            "https://comicvine.gamespot.com/x/4050-0042/?utm_source=a&b=4000-1".into(),
+        ])
+        .unwrap();
+        assert_eq!(ids, vec!["17993", "48771", "42"]);
+    }
+
+    #[test]
+    fn ids_reject_non_volume_urls() {
+        let err = comic_ids(&["https://comicvine.gamespot.com/invincible-1/4000-33017/".into()])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("volume (4050-) URL or id"), "{err}");
+        assert!(
+            comic_ids(&["https://comicvine.gamespot.com/mark-grayson/4005-11/".into()]).is_err()
+        );
     }
 
     #[test]
