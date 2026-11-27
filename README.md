@@ -88,6 +88,8 @@ orca mylar3.snatched.reconcile --name comics
 orca mylar3.snatched.resolve --name comics
 orca mylar3.backlog.process --name comics --folder /downloads/completed/comics
 orca mylar3.wanted.list --name comics
+orca mylar3.series.audit --name comics
+orca mylar3.series.want --name comics --series Saga --dry-run
 orca mylar3.issue.queue --name comics --series Saga --issue-number 12
 orca mylar3.issue.fail --name comics --issue-id 9012
 orca mylar3.configure --name comics --failed-download-handling true --failed-auto true

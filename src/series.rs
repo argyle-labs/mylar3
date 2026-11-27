@@ -1,0 +1,554 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use plugin_toolkit::prelude::*;
+use plugin_toolkit::reactor;
+
+use crate::api::{IssueState, Mylar, Series};
+use crate::issues;
+
+const HAVE: &[&str] = &["Downloaded", "Archived"];
+const READ_CONCURRENCY: usize = 4;
+
+#[orca_struct]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusCount {
+    pub status: String,
+    pub count: usize,
+}
+
+#[orca_struct]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissingIssue {
+    pub issue_id: Option<String>,
+    pub issue_number: Option<String>,
+    pub status: String,
+}
+
+#[orca_struct]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeriesAudit {
+    pub comic_id: String,
+    pub series: Option<String>,
+    pub total_issues: usize,
+    pub by_status: Vec<StatusCount>,
+    /// Issues not Downloaded or Archived.
+    pub missing: Vec<MissingIssue>,
+    /// Whole numbers between the lowest and highest whole-numbered issue with no issue row.
+    pub gaps: Vec<i64>,
+    pub complete: bool,
+}
+
+#[orca_struct]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeriesError {
+    pub comic_id: String,
+    pub series: Option<String>,
+    pub error: String,
+}
+
+#[orca_struct]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditReport {
+    pub name: String,
+    pub series_checked: usize,
+    /// Series with a missing issue or a numbering gap.
+    pub incomplete: usize,
+    pub missing_issues: usize,
+    pub gaps: usize,
+    pub by_status: Vec<StatusCount>,
+    pub series: Vec<SeriesAudit>,
+    /// Series whose issues could not be read.
+    pub errors: Vec<SeriesError>,
+}
+
+#[orca_struct]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WantRow {
+    pub comic_id: String,
+    pub series: Option<String>,
+    pub issue_id: String,
+    pub issue_number: Option<String>,
+    pub previous_status: String,
+    /// Mylar marked the issue Wanted and a search was requested.
+    pub search_requested: bool,
+    pub error: Option<String>,
+}
+
+#[orca_struct]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WantReport {
+    pub name: String,
+    pub dry_run: bool,
+    pub queued: usize,
+    pub failed: usize,
+    pub issues: Vec<WantRow>,
+    /// Series whose issues could not be read.
+    pub errors: Vec<SeriesError>,
+}
+
+struct Read {
+    comics: Vec<(String, Option<String>, Vec<IssueState>)>,
+    errors: Vec<SeriesError>,
+}
+
+fn targets(index: &[Series], series: Option<&str>) -> Result<Vec<(String, Option<String>)>> {
+    match series {
+        Some(s) => {
+            let id = issues::match_series(index, s)?;
+            let name = index
+                .iter()
+                .find(|x| x.id.as_deref() == Some(id.as_str()))
+                .and_then(|x| x.name.clone());
+            Ok(vec![(id, name)])
+        }
+        None => Ok(index
+            .iter()
+            .filter_map(|x| x.id.clone().map(|id| (id, x.name.clone())))
+            .collect()),
+    }
+}
+
+async fn read(m: &Mylar, series: Option<&str>) -> Result<Read> {
+    let targets = targets(&m.index().await?, series)?;
+    let mut out = Read {
+        comics: Vec::new(),
+        errors: Vec::new(),
+    };
+    for chunk in targets.chunks(READ_CONCURRENCY) {
+        let got = reactor::join_all(chunk.iter().map(|(id, _)| m.comic(id))).await;
+        for ((id, name), c) in chunk.iter().zip(got) {
+            match c {
+                Ok(c) => out.comics.push((id.clone(), name.clone(), c.issues)),
+                Err(e) => out.errors.push(SeriesError {
+                    comic_id: id.clone(),
+                    series: name.clone(),
+                    error: format!("{e:#}"),
+                }),
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn status_of(i: &IssueState) -> String {
+    i.status
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Unknown")
+        .to_string()
+}
+
+fn have(i: &IssueState) -> bool {
+    HAVE.contains(&status_of(i).as_str())
+}
+
+fn counts<'a>(statuses: impl Iterator<Item = &'a str>) -> Vec<StatusCount> {
+    let mut by: BTreeMap<&str, usize> = BTreeMap::new();
+    for s in statuses {
+        *by.entry(s).or_default() += 1;
+    }
+    by.into_iter()
+        .map(|(status, count)| StatusCount {
+            status: status.to_string(),
+            count,
+        })
+        .collect()
+}
+
+pub fn gaps(issues: &[IssueState]) -> Vec<i64> {
+    let whole: BTreeSet<i64> = issues
+        .iter()
+        .filter_map(|i| i.number.as_deref()?.trim().parse().ok())
+        .collect();
+    match (whole.first(), whole.last()) {
+        (Some(&lo), Some(&hi)) => (lo..=hi).filter(|n| !whole.contains(n)).collect(),
+        _ => Vec::new(),
+    }
+}
+
+pub fn audit_series(comic_id: &str, series: Option<String>, issues: &[IssueState]) -> SeriesAudit {
+    let statuses: Vec<String> = issues.iter().map(status_of).collect();
+    let missing: Vec<MissingIssue> = issues
+        .iter()
+        .filter(|i| !have(i))
+        .map(|i| MissingIssue {
+            issue_id: i.id.clone(),
+            issue_number: i.number.clone(),
+            status: status_of(i),
+        })
+        .collect();
+    let gaps = gaps(issues);
+    SeriesAudit {
+        comic_id: comic_id.to_string(),
+        series,
+        total_issues: issues.len(),
+        by_status: counts(statuses.iter().map(String::as_str)),
+        complete: missing.is_empty() && gaps.is_empty(),
+        missing,
+        gaps,
+    }
+}
+
+pub async fn audit(name: &str, m: &Mylar, series: Option<&str>) -> Result<AuditReport> {
+    let read = read(m, series).await?;
+    let audits: Vec<SeriesAudit> = read
+        .comics
+        .iter()
+        .map(|(id, n, issues)| audit_series(id, n.clone(), issues))
+        .collect();
+    Ok(build_audit(name, audits, read.errors))
+}
+
+pub fn build_audit(name: &str, series: Vec<SeriesAudit>, errors: Vec<SeriesError>) -> AuditReport {
+    let mut by: BTreeMap<String, usize> = BTreeMap::new();
+    for c in series.iter().flat_map(|s| &s.by_status) {
+        *by.entry(c.status.clone()).or_default() += c.count;
+    }
+    AuditReport {
+        name: name.to_string(),
+        series_checked: series.len(),
+        incomplete: series.iter().filter(|s| !s.complete).count(),
+        missing_issues: series.iter().map(|s| s.missing.len()).sum(),
+        gaps: series.iter().map(|s| s.gaps.len()).sum(),
+        by_status: by
+            .into_iter()
+            .map(|(status, count)| StatusCount { status, count })
+            .collect(),
+        series,
+        errors,
+    }
+}
+
+fn parse_bound(v: Option<&str>, what: &str) -> Result<Option<f64>> {
+    v.map(|s| {
+        s.trim()
+            .parse::<f64>()
+            .map_err(|_| anyhow!("{what} '{s}' is not an issue number"))
+    })
+    .transpose()
+}
+
+pub fn pick(
+    issues: &[IssueState],
+    from: Option<f64>,
+    to: Option<f64>,
+) -> impl Iterator<Item = &IssueState> {
+    issues.iter().filter(move |i| !have(i)).filter(move |i| {
+        if from.is_none() && to.is_none() {
+            return true;
+        }
+        let Some(n) = i
+            .number
+            .as_deref()
+            .and_then(|n| n.trim().parse::<f64>().ok())
+        else {
+            return false;
+        };
+        from.is_none_or(|f| n >= f) && to.is_none_or(|t| n <= t)
+    })
+}
+
+pub async fn want(
+    name: &str,
+    m: &Mylar,
+    series: Option<&str>,
+    all: bool,
+    from: Option<&str>,
+    to: Option<&str>,
+    execute: bool,
+) -> Result<WantReport> {
+    let series = series.map(str::trim).filter(|s| !s.is_empty());
+    match (series, all) {
+        (Some(_), true) => bail!("give series or all, not both"),
+        (None, false) => bail!("give series (name or ComicID) or all"),
+        _ => {}
+    }
+    let from = parse_bound(from, "from")?;
+    let to = parse_bound(to, "to")?;
+    let read = read(m, series).await?;
+    let mut rows = Vec::new();
+    for (comic_id, series, issues) in &read.comics {
+        for i in pick(issues, from, to) {
+            let Some(issue_id) = i.id.clone() else {
+                continue;
+            };
+            let (search_requested, error) = match execute {
+                true => match m.queue_issue(&issue_id).await {
+                    Ok(()) => (true, None),
+                    Err(e) => (false, Some(format!("{e:#}"))),
+                },
+                false => (false, None),
+            };
+            rows.push(WantRow {
+                comic_id: comic_id.clone(),
+                series: series.clone(),
+                issue_id,
+                issue_number: i.number.clone(),
+                previous_status: status_of(i),
+                search_requested,
+                error,
+            });
+        }
+    }
+    Ok(WantReport {
+        name: name.to_string(),
+        dry_run: !execute,
+        queued: rows.iter().filter(|r| r.search_requested).count(),
+        failed: rows.iter().filter(|r| r.error.is_some()).count(),
+        issues: rows,
+        errors: read.errors,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mock::matchers::{method, path, query_param};
+    use crate::mock::{Mock, MockServer, ResponseTemplate};
+    use plugin_toolkit::serde_json::json;
+
+    fn client(server: &MockServer) -> Mylar {
+        Mylar::new(&server.uri(), "KEY", None)
+    }
+
+    fn issue(id: &str, number: &str, status: &str) -> IssueState {
+        IssueState {
+            id: Some(id.into()),
+            number: Some(number.into()),
+            status: Some(status.into()),
+        }
+    }
+
+    async fn watchlist(server: &MockServer) {
+        Mock::given(method("GET"))
+            .and(path("/api"))
+            .and(query_param("cmd", "getIndex"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "success": true, "data": [
+                    {"id": "100", "name": "Saga", "year": "2012", "status": "Active", "totalIssues": 4},
+                    {"id": "200", "name": "Done", "year": "2001", "status": "Ended", "totalIssues": 1},
+                    {"id": "300", "name": "Broken"}
+                ]
+            })))
+            .mount(server)
+            .await;
+        for (id, issues) in [
+            (
+                "100",
+                json!([
+                    {"id": "1", "number": "1", "status": "Downloaded", "releaseDate": "2012-03-14"},
+                    {"id": "2", "number": "2", "status": "Skipped", "releaseDate": "2012-04-11"},
+                    {"id": "4", "number": "4", "status": "Failed", "releaseDate": "2012-06-13"},
+                    {"id": "5", "number": "5", "status": "Archived", "releaseDate": "2012-07-11"}
+                ]),
+            ),
+            (
+                "200",
+                json!([{"id": "21", "number": "1", "status": "Downloaded"}]),
+            ),
+        ] {
+            Mock::given(method("GET"))
+                .and(path("/api"))
+                .and(query_param("cmd", "getComic"))
+                .and(query_param("id", id))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "success": true, "data": {"comic": [{"id": id}], "issues": issues}
+                })))
+                .mount(server)
+                .await;
+        }
+    }
+
+    async fn queue_ok(server: &MockServer) {
+        Mock::given(method("GET"))
+            .and(path("/api"))
+            .and(query_param("cmd", "queueIssue"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("OK"))
+            .mount(server)
+            .await;
+    }
+
+    async fn queued(server: &MockServer) -> Vec<String> {
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|r| {
+                r.url
+                    .query_pairs()
+                    .any(|(k, v)| k == "cmd" && v == "queueIssue")
+            })
+            .filter_map(|r| {
+                r.url
+                    .query_pairs()
+                    .find(|(k, _)| k == "id")
+                    .map(|(_, v)| v.to_string())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn gaps_are_missing_whole_numbers_between_the_ends() {
+        let issues = [
+            issue("a", "1", "Downloaded"),
+            issue("b", "3", "Downloaded"),
+            issue("c", "3.5", "Downloaded"),
+            issue("d", "006", "Downloaded"),
+            issue("e", "AU", "Downloaded"),
+        ];
+        assert_eq!(gaps(&issues), vec![2, 4, 5]);
+        assert!(gaps(&[issue("x", "AU", "Wanted")]).is_empty());
+    }
+
+    #[test]
+    fn audit_series_counts_statuses_and_lists_missing() {
+        let a = audit_series(
+            "100",
+            Some("Saga".into()),
+            &[
+                issue("1", "1", "Downloaded"),
+                issue("2", "2", "Skipped"),
+                issue("3", "3", "Archived"),
+                issue("4", "4", "Wanted"),
+                issue("5", "5", "Ignored"),
+            ],
+        );
+        assert_eq!(a.total_issues, 5);
+        assert!(!a.complete);
+        assert_eq!(
+            a.missing
+                .iter()
+                .map(|m| (m.issue_number.as_deref().unwrap(), m.status.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("2", "Skipped"), ("4", "Wanted"), ("5", "Ignored")]
+        );
+        assert_eq!(
+            a.by_status
+                .iter()
+                .find(|c| c.status == "Downloaded")
+                .unwrap()
+                .count,
+            1
+        );
+        let full = audit_series("1", None, &[issue("1", "1", "Downloaded")]);
+        assert!(full.complete);
+    }
+
+    #[test]
+    fn audit_reports_every_series_with_a_fleet_summary() {
+        crate::mock::run(async {
+            let server = MockServer::start().await;
+            watchlist(&server).await;
+            let r = audit("m", &client(&server), None).await.unwrap();
+            assert_eq!(r.series_checked, 2);
+            assert_eq!(r.incomplete, 1);
+            assert_eq!(r.missing_issues, 2);
+            assert_eq!(r.gaps, 1);
+            assert_eq!(r.errors.len(), 1);
+            assert_eq!(r.errors[0].comic_id, "300");
+            let saga = r.series.iter().find(|s| s.comic_id == "100").unwrap();
+            assert_eq!(saga.gaps, vec![3]);
+            assert_eq!(
+                r.by_status
+                    .iter()
+                    .find(|c| c.status == "Downloaded")
+                    .unwrap()
+                    .count,
+                2
+            );
+            let one = audit("m", &client(&server), Some("done")).await.unwrap();
+            assert_eq!(one.series_checked, 1);
+            assert!(one.series[0].complete);
+        })
+    }
+
+    #[test]
+    fn want_queues_every_missing_issue() {
+        crate::mock::run(async {
+            let server = MockServer::start().await;
+            watchlist(&server).await;
+            queue_ok(&server).await;
+            let r = want("m", &client(&server), Some("Saga"), false, None, None, true)
+                .await
+                .unwrap();
+            assert_eq!(r.queued, 2);
+            assert_eq!(r.failed, 0);
+            assert_eq!(
+                r.issues
+                    .iter()
+                    .map(|i| (i.issue_id.as_str(), i.previous_status.as_str()))
+                    .collect::<Vec<_>>(),
+                vec![("2", "Skipped"), ("4", "Failed")]
+            );
+            assert_eq!(queued(&server).await, vec!["2", "4"]);
+        })
+    }
+
+    #[test]
+    fn want_dry_run_sends_nothing_and_honours_range() {
+        crate::mock::run(async {
+            let server = MockServer::start().await;
+            watchlist(&server).await;
+            let r = want(
+                "m",
+                &client(&server),
+                None,
+                true,
+                Some("3"),
+                Some("10"),
+                false,
+            )
+            .await
+            .unwrap();
+            assert!(r.dry_run);
+            assert_eq!(r.queued, 0);
+            assert_eq!(r.issues.len(), 1);
+            assert_eq!(r.issues[0].issue_id, "4");
+            assert!(queued(&server).await.is_empty());
+        })
+    }
+
+    #[test]
+    fn want_records_a_refused_queue_per_issue() {
+        crate::mock::run(async {
+            let server = MockServer::start().await;
+            watchlist(&server).await;
+            Mock::given(method("GET"))
+                .and(path("/api"))
+                .and(query_param("cmd", "queueIssue"))
+                .respond_with(ResponseTemplate::new(200).set_body_string("busy"))
+                .mount(&server)
+                .await;
+            let r = want("m", &client(&server), Some("100"), false, None, None, true)
+                .await
+                .unwrap();
+            assert_eq!(r.failed, 2);
+            assert!(r.issues[0]
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("unexpected reply"));
+        })
+    }
+
+    #[test]
+    fn want_needs_exactly_one_scope_and_numeric_bounds() {
+        crate::mock::run(async {
+            let m = Mylar::new("http://127.0.0.1:1", "KEY", None);
+            for (s, all) in [(None, false), (Some("Saga"), true), (Some(" "), false)] {
+                let err = want("m", &m, s, all, None, None, false)
+                    .await
+                    .unwrap_err()
+                    .to_string();
+                assert!(err.contains("all"), "{err}");
+            }
+            let err = want("m", &m, None, true, Some("x"), None, false)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("not an issue number"), "{err}");
+        })
+    }
+}

@@ -11,6 +11,7 @@ pub mod reconcile;
 pub mod remediate;
 pub mod sab;
 pub mod secret;
+pub mod series;
 pub mod status;
 pub mod tools;
 

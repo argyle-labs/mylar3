@@ -7,6 +7,7 @@ use crate::issues::{self, FailReport, QueueReport, WantedReport};
 use crate::logs::{self, LogsReport};
 use crate::reconcile::{self, ReconcileReport, ResolveReport};
 use crate::remediate::{self, BacklogProcess, ConfigureReport};
+use crate::series::{self, AuditReport, WantReport};
 use crate::status::{self, StatusReport};
 
 #[endpoint_resource(plugin = "mylar3")]
@@ -448,6 +449,70 @@ async fn mylar3_wanted_list(args: WantedArgs, _ctx: &ToolCtx) -> Result<WantedRe
     issues::wanted(&args.name, &m, args.offset, args.limit).await
 }
 
+#[orca_struct(args)]
+pub struct AuditArgs {
+    /// Registered mylar3 endpoint name.
+    #[arg(long)]
+    pub name: String,
+    /// Watchlist series name (exact, case-insensitive) or ComicID; omitted, every series.
+    #[arg(long)]
+    #[serde(default)]
+    pub series: Option<String>,
+}
+
+/// Report each watchlist series' issues not Downloaded/Archived and gaps in its issue numbering.
+#[orca_tool(domain = "mylar3", verb = "series.audit", role = "read")]
+async fn mylar3_series_audit(args: AuditArgs, _ctx: &ToolCtx) -> Result<AuditReport> {
+    let m = connect(&args.name).await?;
+    series::audit(&args.name, &m, args.series.as_deref()).await
+}
+
+#[orca_struct(args)]
+pub struct SeriesWantArgs {
+    /// Registered mylar3 endpoint name.
+    #[arg(long)]
+    pub name: String,
+    /// Watchlist series name (exact, case-insensitive) or ComicID; or give `all`.
+    #[arg(long)]
+    #[serde(default)]
+    pub series: Option<String>,
+    /// Every watchlist series.
+    #[arg(long)]
+    #[serde(default)]
+    pub all: bool,
+    /// Lowest issue number to queue, inclusive.
+    #[arg(long)]
+    #[serde(default)]
+    pub from: Option<String>,
+    /// Highest issue number to queue, inclusive.
+    #[arg(long)]
+    #[serde(default)]
+    pub to: Option<String>,
+}
+
+/// Mark every issue of a series (or all series) not Downloaded/Archived Wanted and request a search for each.
+#[orca_tool(
+    domain = "mylar3",
+    verb = "series.want",
+    role = "admin",
+    execute_gated = false,
+    dry_run_aware = true
+)]
+async fn mylar3_series_want(args: SeriesWantArgs, ctx: &ToolCtx) -> Result<WantReport> {
+    execute::require_admin("mylar3.series.want", ctx)?;
+    let m = connect(&args.name).await?;
+    series::want(
+        &args.name,
+        &m,
+        args.series.as_deref(),
+        args.all,
+        args.from.as_deref(),
+        args.to.as_deref(),
+        !ctx.dry_run(),
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -495,6 +560,7 @@ mod tests {
             "mylar3.snatched.resolve",
             "mylar3.configure",
             "mylar3.backlog.process",
+            "mylar3.series.want",
         ] {
             assert!(aware.contains(&n), "{n}");
         }
@@ -698,6 +764,29 @@ mod tests {
                 .unwrap_err()
                 .to_string();
             assert!(err.starts_with("mylar3.issue.fail"), "{err}");
+        }
+    }
+
+    #[tokio::test]
+    async fn series_want_requires_admin_with_and_without_dry_run() {
+        for (role, dry_run) in [
+            (Some("user"), false),
+            (Some("user"), true),
+            (None, false),
+            (None, true),
+        ] {
+            let args = SeriesWantArgs {
+                name: "m".into(),
+                series: None,
+                all: true,
+                from: None,
+                to: None,
+            };
+            let err = mylar3_series_want(args, &dry_ctx(role, dry_run))
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.starts_with("mylar3.series.want"), "{err}");
         }
     }
 }

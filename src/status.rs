@@ -123,6 +123,8 @@ pub struct StatusReport {
     pub stuck_snatched: StuckSnatched,
     pub search: SearchCheck,
     pub torrents: TorrentCheck,
+    /// Watchlist series with an issue not Downloaded/Archived or a numbering gap.
+    pub incomplete_series: usize,
     /// Why the settings table could not be read.
     pub config_error: Option<String>,
     /// Settings that could not be read (absent from `config.ini` or table unreadable).
@@ -138,7 +140,8 @@ pub async fn status(name: &str, m: &Mylar, stuck_hours: u32) -> Result<StatusRep
     let wanted = m.wanted().await?;
     let history = current(m, m.history().await?, stuck_hours, Timestamp::now()).await?;
     let config = m.config().await;
-    Ok(build(
+    let audit = crate::series::audit(name, m, None).await?;
+    let mut report = build(
         name,
         series,
         &wanted,
@@ -146,7 +149,20 @@ pub async fn status(name: &str, m: &Mylar, stuck_hours: u32) -> Result<StatusRep
         config,
         stuck_hours,
         Timestamp::now(),
-    ))
+    );
+    fold_incomplete(&mut report, audit.incomplete, audit.missing_issues);
+    Ok(report)
+}
+
+pub fn fold_incomplete(report: &mut StatusReport, incomplete: usize, missing: usize) {
+    report.incomplete_series = incomplete;
+    if incomplete > 0 {
+        report.findings.push(format!(
+            "incomplete series: {incomplete} ({missing} issues not Downloaded/Archived); \
+             mylar3.series.audit lists them, mylar3.series.want queues them"
+        ));
+        report.healthy = false;
+    }
 }
 
 pub fn build(
@@ -245,6 +261,7 @@ pub fn build(
         stuck_snatched,
         search,
         torrents,
+        incomplete_series: 0,
         config_error,
         unknown,
         findings,
@@ -927,5 +944,20 @@ mod tests {
                 MAX_SERIES_LOOKUPS
             );
         })
+    }
+
+    #[test]
+    fn incomplete_series_is_a_finding() {
+        let mut s = build("m", 2, &Wanted::default(), &[], Ok(ini(&[])), 24, now());
+        let before = s.findings.len();
+        fold_incomplete(&mut s, 0, 0);
+        assert_eq!(s.findings.len(), before);
+        fold_incomplete(&mut s, 2, 7);
+        assert_eq!(s.incomplete_series, 2);
+        assert!(!s.healthy);
+        assert!(s
+            .findings
+            .iter()
+            .any(|f| f.starts_with("incomplete series: 2 (7 issues")));
     }
 }
