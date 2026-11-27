@@ -53,8 +53,16 @@ pub struct AddRow {
     pub selected: Option<usize>,
     /// Unowned issues left unqueued by the run limit; re-run `series.add` to queue them.
     pub remaining: Option<usize>,
+    /// The issue list was still growing when read, so `remaining` undercounts.
+    pub remaining_partial: bool,
+    /// ComicVine's issue count for the series.
+    pub expected: Option<usize>,
+    /// Issues Mylar listed when the count was read.
+    pub loaded: Option<usize>,
+    /// `expected - loaded` once the count settled below it (e.g. a missing or merged ComicVine issue); informational, not an error.
+    pub shortfall: Option<usize>,
     pub error: Option<String>,
-    /// Work left for a re-run: not attempted past `max_new`, want deferred, or run deadline reached.
+    /// Work left for a re-run: not attempted past `max_new`, want deferred, import still loading, or run deadline reached.
     pub pending: Option<String>,
 }
 
@@ -67,7 +75,7 @@ pub struct AddReport {
     pub added: usize,
     pub already_listed: usize,
     pub queued: usize,
-    /// Series rows with an error: add refused, never listed, incomplete import or no issues.
+    /// Series rows with an error: add refused, never listed or no issues.
     pub series_failed: usize,
     /// Issues Mylar's queueIssue refused.
     pub issues_failed: usize,
@@ -79,6 +87,8 @@ pub struct AddReport {
     pub unknown: usize,
     /// Series rows with work left for a re-run (`pending`).
     pub pending: usize,
+    /// Series whose settled issue count is below ComicVine's (`shortfall`).
+    pub short: usize,
     pub series: Vec<AddRow>,
 }
 
@@ -306,6 +316,9 @@ async fn want_issues(
     row.series = comic.comic.first().and_then(|c| c.name.clone());
     let loaded = comic.issues.len();
     let expected = total(&comic);
+    row.expected = expected;
+    row.loaded = Some(loaded);
+    row.remaining_partial = !settled;
     let picked: Vec<_> = unowned(&comic, include).collect();
     let selected = budget.take(picked.len());
     row.wantable = Some(picked.len());
@@ -333,13 +346,16 @@ async fn want_issues(
             error: result.err().map(|e| format!("{e:#}")),
         });
     }
-    let short = expected.is_some_and(|t| loaded < t);
-    if loaded > 0 && (short || !settled) {
+    if loaded > 0 && !settled {
         let of = expected.map_or_else(|| "an unknown number of".into(), |t| t.to_string());
-        bail!(
-            "incomplete: {loaded} of {of} issues loaded; once its ComicVine refresh finishes, \
-             re-run mylar3.series.add with the same id to queue the rest"
-        );
+        row.pending = Some(format!(
+            "incomplete: {loaded} of {of} issues loaded and still rising; once its ComicVine \
+             refresh finishes, re-run mylar3.series.add with the same id to queue the rest"
+        ));
+        return Ok(());
+    }
+    if loaded > 0 {
+        row.shortfall = expected.filter(|&t| t > loaded).map(|t| t - loaded);
     }
     if loaded == 0 {
         bail!(
@@ -385,6 +401,10 @@ pub async fn add(
             wantable: None,
             selected: None,
             remaining: None,
+            remaining_partial: false,
+            expected: None,
+            loaded: None,
+            shortfall: None,
             error: None,
             pending: None,
         };
@@ -497,6 +517,7 @@ pub fn build(name: &str, series: Vec<AddRow>, want: bool, execute: bool) -> AddR
             .filter(|s| want && s.wantable.is_none() && s.error.is_none())
             .count(),
         pending: series.iter().filter(|s| s.pending.is_some()).count(),
+        short: series.iter().filter(|s| s.shortfall.is_some()).count(),
         series,
     }
 }
@@ -992,6 +1013,10 @@ mod tests {
             wantable: None,
             selected: None,
             remaining: None,
+            remaining_partial: false,
+            expected: None,
+            loaded: None,
+            shortfall: None,
             error: error.map(Into::into),
             pending: None,
         };
@@ -1080,7 +1105,7 @@ mod tests {
     }
 
     #[test]
-    fn add_reports_a_stable_but_short_import_as_incomplete() {
+    fn add_reports_a_settled_short_import_as_complete_with_a_shortfall() {
         crate::mock::run(async {
             let server = MockServer::start().await;
             added(&server).await;
@@ -1100,18 +1125,21 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(
-                (r.added, r.queued, r.series_failed, r.issues_failed),
-                (1, 3, 1, 0)
+                (r.added, r.queued, r.series_failed, r.pending, r.short),
+                (1, 3, 0, 0, 1)
             );
-            let err = r.series[0].error.as_deref().unwrap();
-            assert!(err.contains("incomplete: 3 of 10 issues loaded"), "{err}");
+            let s = &r.series[0];
+            assert_eq!(
+                (s.expected, s.loaded, s.shortfall, s.remaining_partial),
+                (Some(10), Some(3), Some(7), false)
+            );
             let sent = cmds(&server.received_requests().await.unwrap());
             assert_eq!(sent.iter().filter(|c| *c == "getComic").count(), 2);
         })
     }
 
     #[test]
-    fn add_reports_an_import_that_never_settles_as_incomplete() {
+    fn add_reports_an_import_still_rising_at_budget_end_as_pending() {
         crate::mock::run(async {
             let server = MockServer::start().await;
             added(&server).await;
@@ -1132,12 +1160,18 @@ mod tests {
             )
             .await
             .unwrap();
-            assert_eq!((r.series_failed, r.issues_failed), (1, 0));
-            let err = r.series[0].error.as_deref().unwrap();
-            assert!(
-                err.contains("incomplete: 5 of an unknown number of issues loaded"),
-                "{err}"
+            assert_eq!(
+                (r.series_failed, r.issues_failed, r.pending, r.short),
+                (0, 0, 1, 0)
             );
+            let s = &r.series[0];
+            let p = s.pending.as_deref().unwrap();
+            assert!(
+                p.contains("incomplete: 5 of an unknown number of issues loaded"),
+                "{p}"
+            );
+            assert!(s.remaining_partial);
+            assert_eq!(s.shortfall, None);
             let sent = cmds(&server.received_requests().await.unwrap());
             assert_eq!(
                 sent.iter().filter(|c| *c == "getComic").count(),
@@ -1499,6 +1533,78 @@ mod tests {
             assert_eq!(
                 sent,
                 vec!["getIndex", "getComic", "queueIssue", "queueIssue"]
+            );
+        })
+    }
+
+    #[test]
+    fn add_settled_one_short_of_comicvine_is_complete_with_shortfall_one() {
+        crate::mock::run(async {
+            let server = MockServer::start().await;
+            added(&server).await;
+            get_comic_once(&server, issues(9, Some(12))).await;
+            reply(&server, "getComic", None, issues(11, Some(12))).await;
+            let r = add(
+                "m",
+                &client(&server),
+                &["2".into()],
+                true,
+                true,
+                FAST,
+                Budget::new(100, Duration::ZERO),
+                Include::default(),
+                5,
+                &NEVER,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                (r.queued, r.series_failed, r.pending, r.short),
+                (11, 0, 0, 1)
+            );
+            let s = &r.series[0];
+            assert_eq!(
+                (s.expected, s.loaded, s.shortfall, s.error.as_deref()),
+                (Some(12), Some(11), Some(1), None)
+            );
+        })
+    }
+
+    #[test]
+    fn listed_series_short_read_is_complete_with_shortfall() {
+        crate::mock::run(async {
+            let server = MockServer::start().await;
+            reply(&server, "getIndex", None, ok(json!([{"id": "2"}]))).await;
+            reply(&server, "getComic", None, issues(11, Some(12))).await;
+            reply(
+                &server,
+                "queueIssue",
+                None,
+                ResponseTemplate::new(200).set_body_string("OK"),
+            )
+            .await;
+            let r = add(
+                "m",
+                &client(&server),
+                &["2".into()],
+                true,
+                true,
+                FAST,
+                Budget::new(100, Duration::ZERO),
+                Include::default(),
+                5,
+                &NEVER,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                (r.queued, r.series_failed, r.pending, r.short),
+                (11, 0, 0, 1)
+            );
+            let s = &r.series[0];
+            assert_eq!(
+                (s.loaded, s.shortfall, s.remaining_partial),
+                (Some(11), Some(1), false)
             );
         })
     }
