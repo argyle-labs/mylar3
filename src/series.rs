@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use plugin_toolkit::prelude::*;
 use plugin_toolkit::reactor;
@@ -89,6 +90,12 @@ pub struct WantReport {
     pub dry_run: bool,
     pub queued: usize,
     pub failed: usize,
+    /// Issues in scope that could be queued.
+    pub wantable: usize,
+    /// Issues this run queues (or, on a dry run, would queue), at most `limit`.
+    pub selected: usize,
+    /// Wantable issues left for a later run.
+    pub remaining: usize,
     pub issues: Vec<WantRow>,
     /// Series whose issues could not be read.
     pub errors: Vec<SeriesError>,
@@ -301,6 +308,8 @@ pub async fn want(
     from: Option<&str>,
     to: Option<&str>,
     include: Include,
+    limit: usize,
+    pace: Duration,
     execute: bool,
 ) -> Result<WantReport> {
     let series = series.map(str::trim).filter(|s| !s.is_empty());
@@ -311,36 +320,52 @@ pub async fn want(
     }
     let from = parse_bound(from, "from")?;
     let to = parse_bound(to, "to")?;
+    if limit == 0 {
+        bail!("limit must be at least 1");
+    }
     let read = read(m, series).await?;
+    let picked: Vec<_> = read
+        .comics
+        .iter()
+        .flat_map(|(comic_id, series, issues)| {
+            pick(issues, from, to, include)
+                .filter_map(move |i| Some((comic_id, series, i, i.id.clone()?)))
+        })
+        .collect();
+    let wantable = picked.len();
     let mut rows = Vec::new();
-    for (comic_id, series, issues) in &read.comics {
-        for i in pick(issues, from, to, include) {
-            let Some(issue_id) = i.id.clone() else {
-                continue;
-            };
-            let (search_requested, error) = match execute {
-                true => match m.queue_issue(&issue_id).await {
+    for (n, (comic_id, series, i, issue_id)) in picked.into_iter().take(limit).enumerate() {
+        let (search_requested, error) = match execute {
+            true => {
+                // Each queueIssue is an indexer search; back-to-back calls trip indexer rate limits.
+                if n > 0 && !pace.is_zero() {
+                    plugin_toolkit::time::sleep(pace).await;
+                }
+                match m.queue_issue(&issue_id).await {
                     Ok(()) => (true, None),
                     Err(e) => (false, Some(format!("{e:#}"))),
-                },
-                false => (false, None),
-            };
-            rows.push(WantRow {
-                comic_id: comic_id.clone(),
-                series: series.clone(),
-                issue_id,
-                issue_number: i.number.clone(),
-                previous_status: status_of(i),
-                search_requested,
-                error,
-            });
-        }
+                }
+            }
+            false => (false, None),
+        };
+        rows.push(WantRow {
+            comic_id: comic_id.clone(),
+            series: series.clone(),
+            issue_id,
+            issue_number: i.number.clone(),
+            previous_status: status_of(i),
+            search_requested,
+            error,
+        });
     }
     Ok(WantReport {
         name: name.to_string(),
         dry_run: !execute,
         queued: rows.iter().filter(|r| r.search_requested).count(),
         failed: rows.iter().filter(|r| r.error.is_some()).count(),
+        wantable,
+        selected: rows.len(),
+        remaining: wantable - rows.len(),
         issues: rows,
         errors: read.errors,
     })
@@ -543,6 +568,8 @@ mod tests {
                 None,
                 None,
                 Include::default(),
+                100,
+                Duration::ZERO,
                 true,
             )
             .await
@@ -597,6 +624,8 @@ mod tests {
                     None,
                     None,
                     include,
+                    100,
+                    Duration::ZERO,
                     false,
                 )
                 .await
@@ -627,6 +656,8 @@ mod tests {
                 Some("3"),
                 Some("10"),
                 Include::default(),
+                100,
+                Duration::ZERO,
                 false,
             )
             .await
@@ -658,6 +689,8 @@ mod tests {
                 None,
                 None,
                 Include::default(),
+                100,
+                Duration::ZERO,
                 true,
             )
             .await
@@ -676,10 +709,21 @@ mod tests {
         crate::mock::run(async {
             let m = Mylar::new("http://127.0.0.1:1", "KEY", None);
             for (s, all) in [(None, false), (Some("Saga"), true), (Some(" "), false)] {
-                let err = want("m", &m, s, all, None, None, Include::default(), false)
-                    .await
-                    .unwrap_err()
-                    .to_string();
+                let err = want(
+                    "m",
+                    &m,
+                    s,
+                    all,
+                    None,
+                    None,
+                    Include::default(),
+                    100,
+                    Duration::ZERO,
+                    false,
+                )
+                .await
+                .unwrap_err()
+                .to_string();
                 assert!(err.contains("all"), "{err}");
             }
             let err = want(
@@ -690,12 +734,82 @@ mod tests {
                 Some("x"),
                 None,
                 Include::default(),
+                100,
+                Duration::ZERO,
                 false,
             )
             .await
             .unwrap_err()
             .to_string();
             assert!(err.contains("not an issue number"), "{err}");
+        })
+    }
+
+    #[test]
+    fn want_caps_a_run_at_limit_and_reports_remaining() {
+        crate::mock::run(async {
+            let server = MockServer::start().await;
+            watchlist(&server).await;
+            queue_ok(&server).await;
+            let r = want(
+                "m",
+                &client(&server),
+                Some("Saga"),
+                false,
+                None,
+                None,
+                Include::default(),
+                1,
+                Duration::ZERO,
+                true,
+            )
+            .await
+            .unwrap();
+            assert_eq!((r.wantable, r.selected, r.remaining), (2, 1, 1));
+            assert_eq!(r.queued, 1);
+            assert_eq!(queued(&server).await, vec!["2"]);
+        })
+    }
+
+    #[test]
+    fn want_dry_run_counts_wantable_selected_and_remaining() {
+        crate::mock::run(async {
+            let server = MockServer::start().await;
+            watchlist(&server).await;
+            let r = want(
+                "m",
+                &client(&server),
+                Some("Saga"),
+                false,
+                None,
+                None,
+                Include::default(),
+                1,
+                Duration::ZERO,
+                false,
+            )
+            .await
+            .unwrap();
+            assert!(r.dry_run);
+            assert_eq!((r.wantable, r.selected, r.remaining), (2, 1, 1));
+            assert_eq!(r.issues.len(), 1);
+            assert!(queued(&server).await.is_empty());
+            let err = want(
+                "m",
+                &client(&server),
+                Some("Saga"),
+                false,
+                None,
+                None,
+                Include::default(),
+                0,
+                Duration::ZERO,
+                false,
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+            assert!(err.contains("limit"), "{err}");
         })
     }
 }

@@ -496,6 +496,22 @@ pub struct SeriesWantArgs {
     #[arg(long)]
     #[serde(default)]
     pub include_ignored: bool,
+    /// Issues to queue this run, each one an indexer search; rerun to queue the `remaining`.
+    #[arg(long, default_value_t = default_want_limit())]
+    #[serde(default = "default_want_limit")]
+    pub limit: usize,
+    /// Milliseconds to wait between searches.
+    #[arg(long, default_value_t = default_want_pace_ms())]
+    #[serde(default = "default_want_pace_ms")]
+    pub pace_ms: u64,
+}
+
+fn default_want_limit() -> usize {
+    50
+}
+
+fn default_want_pace_ms() -> u64 {
+    2000
 }
 
 /// Mark every issue of a series (or all series) not Downloaded/Archived/Snatched/Ignored Wanted and request a search for each.
@@ -520,6 +536,8 @@ async fn mylar3_series_want(args: SeriesWantArgs, ctx: &ToolCtx) -> Result<WantR
             snatched: args.include_snatched,
             ignored: args.include_ignored,
         },
+        args.limit,
+        std::time::Duration::from_millis(args.pace_ms),
         !ctx.dry_run(),
     )
     .await
@@ -795,6 +813,8 @@ mod tests {
                 to: None,
                 include_snatched: false,
                 include_ignored: false,
+                limit: 50,
+                pace_ms: 0,
             };
             let err = mylar3_series_want(args, &dry_ctx(role, dry_run))
                 .await
