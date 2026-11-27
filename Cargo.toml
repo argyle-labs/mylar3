@@ -17,12 +17,12 @@ name = "mylar3"
 path = "src/main.rs"
 
 [dependencies]
-plugin-toolkit = { version = ">=0.2.1-rc.60", registry = "gitea", package = "orca-plugin-toolkit", default-features = false, features = ["tools", "db", "delegated-http"] }
+plugin-toolkit = { version = ">=0.2.2-rc.1", registry = "gitea", package = "orca-plugin-toolkit", default-features = false, features = ["tools", "db", "delegated-http"] }
 getrandom = "0.3"
 url = "2"
 
 [dev-dependencies]
-tokio    = { version = "1", features = ["macros", "rt-multi-thread"] }
+tokio    = { version = "1", features = ["macros", "rt-multi-thread", "time", "test-util"] }
 
 [lints.clippy]
 let_underscore_must_use = "deny"

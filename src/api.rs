@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use plugin_toolkit::prelude::*;
 use plugin_toolkit::reqwest::header::HeaderValue;
@@ -20,6 +21,18 @@ pub struct Series {
     pub id: Option<String>,
     #[serde(default)]
     pub name: Option<String>,
+    #[serde(default, rename = "totalIssues", deserialize_with = "lenient_count")]
+    pub total_issues: Option<usize>,
+}
+
+fn lenient_count<'de, D: plugin_toolkit::serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<usize>, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Number(n) => n.as_u64().map(|n| n as usize),
+        serde_json::Value::String(s) => s.trim().parse().ok(),
+        _ => None,
+    })
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -103,6 +116,24 @@ pub struct ArcIssue {
     #[serde(rename = "IssueDate", default)]
     pub issue_date: Option<String>,
 }
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(crate = "plugin_toolkit::serde")]
+pub struct FoundComic {
+    #[serde(default)]
+    pub comicid: Option<serde_json::Value>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub comicyear: Option<serde_json::Value>,
+    #[serde(default)]
+    pub publisher: Option<String>,
+    #[serde(default)]
+    pub issues: Option<serde_json::Value>,
+}
+
+/// findComic blocks while Mylar's search queue runs, and ComicVine paging is slow.
+pub const FIND_COMIC_TIMEOUT: Duration = Duration::from_secs(180);
 
 #[derive(Deserialize)]
 #[serde(crate = "plugin_toolkit::serde")]
@@ -196,12 +227,35 @@ impl Mylar {
     }
 
     async fn api_raw(&self, cmd: &str, params: &[(&str, &str)]) -> Result<ResponseBody> {
+        self.api_raw_within(cmd, params, None).await
+    }
+
+    async fn api_raw_within(
+        &self,
+        cmd: &str,
+        params: &[(&str, &str)],
+        timeout: Option<Duration>,
+    ) -> Result<ResponseBody> {
+        let what = format!("mylar {cmd}");
+        let (status, body) = self.api_send(cmd, params, timeout).await?;
+        self.success(&what, status, body)
+    }
+
+    async fn api_send(
+        &self,
+        cmd: &str,
+        params: &[(&str, &str)],
+        timeout: Option<Duration>,
+    ) -> Result<(u16, ResponseBody)> {
         let mut query = vec![("apikey", self.api_key.as_str()), ("cmd", cmd)];
         query.extend_from_slice(params);
         let url = format!("{}/api?{}", self.base, form_encode(&query));
         let what = format!("mylar {cmd}");
-        let (status, body) = self.send(self.http.get(url), &what).await?;
-        self.success(&what, status, body)
+        let mut req = self.http.get(url);
+        if let Some(t) = timeout {
+            req = req.timeout(t);
+        }
+        self.send(req, &what).await
     }
 
     async fn send(&self, req: RequestBuilder, what: &str) -> Result<(u16, ResponseBody)> {
@@ -244,7 +298,12 @@ impl Mylar {
         cmd: &str,
         params: &[(&str, &str)],
     ) -> Result<T> {
-        let json = match self.api_raw(cmd, params).await? {
+        let body = self.api_raw(cmd, params).await?;
+        self.decode(cmd, body)
+    }
+
+    fn decode<T: for<'de> Deserialize<'de>>(&self, cmd: &str, body: ResponseBody) -> Result<T> {
+        let json = match body {
             ResponseBody::Json { json } => json,
             ResponseBody::Text { text } => {
                 bail!("mylar {cmd}: non-JSON reply: {}", clip(&self.redact(&text)))
@@ -313,6 +372,47 @@ impl Mylar {
             );
         }
         Ok(text)
+    }
+
+    pub async fn find_comic(&self, name: &str) -> Result<Vec<FoundComic>> {
+        // delegated-http reports a timeout and a connect failure as the same error, so the hint names both.
+        let (status, body) = self
+            .api_send("findComic", &[("name", name)], Some(FIND_COMIC_TIMEOUT))
+            .await
+            .map_err(|e| {
+                anyhow!(
+                    "{e:#}; Mylar did not answer findComic (timed out after {}s, or unreachable). \
+                     If Mylar is reachable, its search queue may be busy; retry once it drains",
+                    FIND_COMIC_TIMEOUT.as_secs()
+                )
+            })?;
+        let body = self.success("mylar findComic", status, body)?;
+        self.decode("findComic", body)
+    }
+
+    pub async fn add_comic(&self, comic_id: &str) -> Result<()> {
+        match self.api_raw("addComic", &[("id", comic_id)]).await? {
+            ResponseBody::Json { json } => {
+                if let Some(msg) = json
+                    .get("error")
+                    .and_then(|e| e.get("message"))
+                    .and_then(|m| m.as_str())
+                {
+                    bail!("mylar addComic refused: {}", self.redact(msg));
+                }
+                if json.get("success") == Some(&serde_json::Value::Bool(true)) {
+                    return Ok(());
+                }
+                bail!(
+                    "mylar addComic: unexpected reply: {}",
+                    clip(&self.redact(&json.to_string()))
+                )
+            }
+            ResponseBody::Text { text } => bail!(
+                "mylar addComic: unexpected reply: {}",
+                clip(&self.redact(&text))
+            ),
+        }
     }
 
     pub async fn queue_issue(&self, issue_id: &str) -> Result<()> {
@@ -661,6 +761,71 @@ mod tests {
         })
     }
 
+    async fn add_comic_err(body: ResponseTemplate) -> String {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api"))
+            .and(query_param("cmd", "addComic"))
+            .respond_with(body)
+            .mount(&server)
+            .await;
+        format!("{:#}", client(&server).add_comic("2").await.unwrap_err())
+    }
+
+    #[test]
+    fn add_comic_accepts_only_the_success_envelope() {
+        crate::mock::run(async {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/api"))
+                .and(query_param("cmd", "addComic"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "success": true, "data": "Successfully queued up addding id: 2"
+                })))
+                .mount(&server)
+                .await;
+            client(&server).add_comic("2").await.unwrap();
+        })
+    }
+
+    #[test]
+    fn add_comic_rejects_a_login_page() {
+        crate::mock::run(async {
+            let err = add_comic_err(
+                ResponseTemplate::new(200)
+                    .set_body_string("<html><title>Mylar - Login</title></html>"),
+            )
+            .await;
+            assert!(
+                err.contains("unexpected reply") && err.contains("Login"),
+                "{err}"
+            );
+        })
+    }
+
+    #[test]
+    fn add_comic_rejects_invalid_apikey_text_without_the_key() {
+        crate::mock::run(async {
+            let err = add_comic_err(
+                ResponseTemplate::new(200).set_body_string("Invalid apikey KEY (apikey=KEY)"),
+            )
+            .await;
+            assert!(err.contains("Invalid apikey"), "{err}");
+            assert!(!err.contains("KEY"), "{err}");
+        })
+    }
+
+    #[test]
+    fn add_comic_rejects_json_without_success() {
+        crate::mock::run(async {
+            let err = add_comic_err(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"data": "x"})),
+            )
+            .await;
+            assert!(err.contains("unexpected reply"), "{err}");
+        })
+    }
+
     #[test]
     fn wanted_reads_bare_payload() {
         crate::mock::run(async {
@@ -782,6 +947,72 @@ mod tests {
             assert!(!err.contains("hunter2"), "{err}");
             let err = format!("{:#}", m.config_update(vec![]).await.unwrap_err());
             assert!(!err.contains("hunter2"), "{err}");
+        })
+    }
+
+    async fn find_comic_err(reply: ResponseTemplate) -> String {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api"))
+            .and(query_param("cmd", "findComic"))
+            .respond_with(reply)
+            .mount(&server)
+            .await;
+        let m = Mylar::new(&format!("{}/", server.uri()), "SECRETKEY123", None);
+        format!("{:#}", m.find_comic("Saga").await.unwrap_err())
+    }
+
+    #[test]
+    fn find_comic_sends_its_timeout_to_the_host() {
+        crate::mock::run(async {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/api"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+                .mount(&server)
+                .await;
+            let m = client(&server);
+            m.find_comic("Saga").await.unwrap();
+            m.index().await.unwrap();
+            let reqs = server.received_requests().await.unwrap();
+            let timeout = |cmd: &str| {
+                reqs.iter()
+                    .find(|r| r.url.query_pairs().any(|(k, v)| k == "cmd" && v == cmd))
+                    .unwrap()
+                    .timeout_ms
+            };
+            assert_eq!(
+                timeout("findComic"),
+                Some(FIND_COMIC_TIMEOUT.as_millis() as u64)
+            );
+            assert_eq!(FIND_COMIC_TIMEOUT.as_millis(), 180_000);
+            assert_eq!(timeout("getIndex"), None);
+        })
+    }
+
+    #[test]
+    fn find_comic_http_status_has_no_busy_hint() {
+        crate::mock::run(async {
+            let err =
+                find_comic_err(ResponseTemplate::new(401).set_body_string("apikey=SECRETKEY123"))
+                    .await;
+            assert!(err.contains("HTTP 401"), "{err}");
+            assert!(!err.contains("search queue"), "{err}");
+            assert!(!err.contains("SECRETKEY123"), "{err}");
+        })
+    }
+
+    #[test]
+    fn find_comic_bad_apikey_has_no_busy_hint() {
+        crate::mock::run(async {
+            let err = find_comic_err(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "success": false,
+                "error": {"code": 460, "message": "Incorrect API key SECRETKEY123"}
+            })))
+            .await;
+            assert!(err.contains("Incorrect API key"), "{err}");
+            assert!(!err.contains("search queue"), "{err}");
+            assert!(!err.contains("SECRETKEY123"), "{err}");
         })
     }
 

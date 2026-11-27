@@ -11,6 +11,18 @@ thread_local! {
 }
 
 pub fn run<T>(fut: impl Future<Output = T>) -> T {
+    let mut b = tokio::runtime::Builder::new_current_thread();
+    b.enable_time();
+    with_runtime(b, fut)
+}
+
+pub fn run_paused<T>(fut: impl Future<Output = T>) -> T {
+    let mut b = tokio::runtime::Builder::new_current_thread();
+    b.enable_time().start_paused(true);
+    with_runtime(b, fut)
+}
+
+fn with_runtime<T>(mut b: tokio::runtime::Builder, fut: impl Future<Output = T>) -> T {
     plugin_toolkit::capsink::with_cap_sink(
         Box::new(|cap: &str, req: &str| {
             assert_eq!(cap, "http.request");
@@ -18,12 +30,7 @@ pub fn run<T>(fut: impl Future<Output = T>) -> T {
             let resp = dispatch(req)?;
             serde_json::to_string(&resp).map_err(|e| e.to_string())
         }),
-        || {
-            tokio::runtime::Builder::new_current_thread()
-                .build()
-                .unwrap()
-                .block_on(fut)
-        },
+        || b.build().unwrap().block_on(fut),
     )
 }
 
@@ -43,6 +50,7 @@ fn dispatch(req: HttpRequest) -> Result<HttpResponse, String> {
         url,
         headers: req.headers,
         body: req.body,
+        timeout_ms: req.timeout_ms,
     };
     let mut state = server.borrow_mut();
     let hit = state
@@ -81,6 +89,7 @@ pub struct Request {
     pub url: Url,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    pub timeout_ms: Option<u64>,
 }
 
 pub struct MockServer(Rc<RefCell<State>>);
