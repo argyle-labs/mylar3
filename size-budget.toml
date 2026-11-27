@@ -1,3 +1,0 @@
-[size-check]
-size-pct = 25
-reason = "series.audit, series.want, series.search and series.add plus status --deep: about 4.2k lines of watchlist logic (src/watchlist.rs) with no new crates; growth is the new tool surface, not dependency bloat"
