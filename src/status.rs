@@ -1082,10 +1082,11 @@ mod tests {
         let comic = match comic_ok {
             true => ResponseTemplate::new(200).set_body_json(json!({
                 "success": true,
-                "data": {"comic": [], "issues": [
+                "data": {"comic": [{"id": "1", "totalIssues": 150}], "issues": [
                     {"id": "a", "number": "1", "status": "Downloaded"},
                     {"id": "b", "number": "2", "status": "Skipped"},
-                    {"id": "c", "number": "4", "status": "Downloaded"}
+                    {"id": "c", "number": "4", "status": "Downloaded"},
+                    {"id": "d", "number": "150", "status": "Downloaded"}
                 ]}
             })),
             false => ResponseTemplate::new(200).set_body_json(json!({
@@ -1132,14 +1133,16 @@ mod tests {
             let s = status("m", &m, 24, true).await.unwrap();
             let a = s.audit.unwrap();
             assert_eq!((a.wantable_series, a.wantable_issues), (1, 1));
-            assert_eq!((a.gap_series, a.gaps, a.errors), (1, 1, 0));
+            // getIndex has no totalIssues; getComic's 150 keeps 1..150 from reading as sparse.
+            assert_eq!((a.gap_series, a.gaps, a.errors), (1, 146, 0));
+            assert_eq!(a.renumbered_or_sparse, 0);
             assert_eq!(calls(&server, "getComic").await, 1);
             assert_eq!(calls(&server, "getIndex").await, 1);
             assert!(s
                 .findings
                 .iter()
                 .any(|f| f.starts_with("1 series have 1 issues") && f.contains("series.want")));
-            assert!(s.notes.iter().any(|n| n.contains("1 numbering gaps")));
+            assert!(s.notes.iter().any(|n| n.contains("146 numbering gaps")));
         })
     }
 

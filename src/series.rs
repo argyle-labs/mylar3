@@ -808,6 +808,40 @@ mod tests {
     }
 
     #[test]
+    fn get_comic_total_issues_overrides_the_index() {
+        crate::mock::run(async {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/api"))
+                .and(query_param("cmd", "getComic"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "success": true, "data": {
+                        "comic": [{"id": "100", "totalIssues": 150}],
+                        "issues": [
+                            {"id": "1", "number": "1", "status": "Downloaded"},
+                            {"id": "2", "number": "150", "status": "Downloaded"}
+                        ]
+                    }
+                })))
+                .mount(&server)
+                .await;
+            let m = client(&server);
+            for total in [None, Some(2)] {
+                let index = [Series {
+                    id: Some("100".into()),
+                    name: Some("Saga".into()),
+                    total_issues: total,
+                }];
+                let r = audit_index("m", &m, &index, None).await.unwrap();
+                let g = &r.series[0].gaps;
+                assert_eq!(g.renumbered_or_sparse, None);
+                assert_eq!(g.ranges, vec![NumberRange { from: 2, to: 149 }]);
+                assert_eq!(g.missing, 148);
+            }
+        })
+    }
+
+    #[test]
     fn gap_ranges_are_capped_and_flag_truncation() {
         let n = MAX_GAP_RANGES as i64 + 5;
         let g = gaps(&numbered((0..=n).map(|i| i * 2)), None);
