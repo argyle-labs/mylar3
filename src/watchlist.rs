@@ -1,9 +1,11 @@
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use plugin_toolkit::prelude::*;
 use plugin_toolkit::serde_json::Value;
+use plugin_toolkit::time;
 
-use crate::api::{FoundComic, Mylar};
+use crate::api::{ComicIssues, FoundComic, Mylar};
 
 const HAVE: &[&str] = &["Downloaded", "Archived"];
 
@@ -116,9 +118,47 @@ pub fn comic_ids(ids: &[String]) -> Result<Vec<String>> {
     Ok(out)
 }
 
-async fn want_issues(m: &Mylar, comic_id: &str, row: &mut AddRow) -> Result<()> {
-    let comic = m.comic(comic_id).await?;
+/// How long `add` waits for Mylar's background ComicVine import to fill in a series.
+#[derive(Debug, Clone, Copy)]
+pub struct Poll {
+    pub interval: Duration,
+    pub attempts: u32,
+}
+
+pub const IMPORT_POLL: Poll = Poll {
+    interval: Duration::from_secs(5),
+    attempts: 60,
+};
+
+fn total(comic: &ComicIssues) -> Option<usize> {
+    text(&comic.comic.first()?.total_issues)?.parse().ok()
+}
+
+/// `addComic` returns before the import finishes, so a single read can see a partial list.
+/// Returns the last read and whether the issue count settled within the poll budget.
+async fn imported(m: &Mylar, comic_id: &str, poll: Poll) -> Result<(ComicIssues, bool)> {
+    let mut last = None;
+    let mut attempt = 1;
+    loop {
+        let comic = m.comic(comic_id).await?;
+        let n = comic.issues.len();
+        if n > 0 && (total(&comic).is_some_and(|t| n >= t) || last == Some(n)) {
+            return Ok((comic, true));
+        }
+        if attempt >= poll.attempts {
+            return Ok((comic, false));
+        }
+        last = Some(n);
+        attempt += 1;
+        time::sleep(poll.interval).await;
+    }
+}
+
+async fn want_issues(m: &Mylar, comic_id: &str, poll: Poll, row: &mut AddRow) -> Result<()> {
+    let (comic, settled) = imported(m, comic_id, poll).await?;
     row.series = comic.comic.first().and_then(|c| c.name.clone());
+    let loaded = comic.issues.len();
+    let expected = total(&comic);
     for i in comic.issues {
         let Some(issue_id) = i.id.clone() else {
             continue;
@@ -136,6 +176,14 @@ async fn want_issues(m: &Mylar, comic_id: &str, row: &mut AddRow) -> Result<()> 
             error: result.err().map(|e| format!("{e:#}")),
         });
     }
+    let short = expected.is_some_and(|t| loaded < t);
+    if loaded > 0 && (short || !settled) {
+        let of = expected.map_or_else(|| "an unknown number of".into(), |t| t.to_string());
+        bail!(
+            "incomplete: {loaded} of {of} issues loaded; queue the rest with mylar3.issue.queue \
+             once its ComicVine refresh finishes"
+        );
+    }
     if row.issues.is_empty() {
         bail!(
             "added, but Mylar lists no issues to want yet; queue them with mylar3.issue.queue once \
@@ -151,6 +199,7 @@ pub async fn add(
     ids: &[String],
     want: bool,
     execute: bool,
+    poll: Poll,
 ) -> Result<AddReport> {
     let ids = comic_ids(ids)?;
     let on_list: BTreeSet<String> = m.index().await?.into_iter().filter_map(|s| s.id).collect();
@@ -170,7 +219,7 @@ pub async fn add(
                     row.added = true;
                     if want {
                         let id = row.comic_id.clone();
-                        if let Err(e) = want_issues(m, &id, &mut row).await {
+                        if let Err(e) = want_issues(m, &id, poll, &mut row).await {
                             row.error = Some(format!("{e:#}"));
                         }
                     }
@@ -222,6 +271,11 @@ mod tests {
     fn ok(data: Value) -> ResponseTemplate {
         ResponseTemplate::new(200).set_body_json(json!({"success": true, "data": data}))
     }
+
+    const FAST: Poll = Poll {
+        interval: Duration::ZERO,
+        attempts: 5,
+    };
 
     fn cmds(reqs: &[crate::mock::Request]) -> Vec<String> {
         reqs.iter()
@@ -329,9 +383,16 @@ mod tests {
                 ResponseTemplate::new(200).set_body_string("nope"),
             )
             .await;
-            let r = add("m", &client(&server), &["1".into(), "2".into()], true, true)
-                .await
-                .unwrap();
+            let r = add(
+                "m",
+                &client(&server),
+                &["1".into(), "2".into()],
+                true,
+                true,
+                FAST,
+            )
+            .await
+            .unwrap();
             assert_eq!((r.added, r.skipped, r.queued, r.failed), (1, 1, 1, 1));
             assert!(r.series[0].skipped && !r.series[0].added);
             let s = &r.series[1];
@@ -350,7 +411,7 @@ mod tests {
             let server = MockServer::start().await;
             reply(&server, "getIndex", None, ok(json!([]))).await;
             reply(&server, "addComic", Some("2"), ok(json!("added"))).await;
-            let r = add("m", &client(&server), &["2".into()], false, true)
+            let r = add("m", &client(&server), &["2".into()], false, true, FAST)
                 .await
                 .unwrap();
             assert_eq!((r.added, r.queued, r.failed), (1, 0, 0));
@@ -366,7 +427,7 @@ mod tests {
             reply(&server, "getIndex", None, ok(json!([]))).await;
             reply(&server, "addComic", Some("2"), ok(json!("added"))).await;
             reply(&server, "getComic", Some("2"), ok(json!({"issues": []}))).await;
-            let r = add("m", &client(&server), &["2".into()], true, true)
+            let r = add("m", &client(&server), &["2".into()], true, true, FAST)
                 .await
                 .unwrap();
             assert_eq!((r.added, r.failed), (1, 1));
@@ -388,11 +449,103 @@ mod tests {
                     .set_body_json(json!({"success": false, "error": {"message": "bad id"}})),
             )
             .await;
-            let r = add("m", &client(&server), &["2".into()], true, true)
+            let r = add("m", &client(&server), &["2".into()], true, true, FAST)
                 .await
                 .unwrap();
             assert_eq!((r.added, r.failed), (0, 1));
             assert!(r.series[0].error.as_deref().unwrap().contains("bad id"));
+        })
+    }
+
+    fn issues(n: usize, total: Option<u32>) -> ResponseTemplate {
+        let list: Vec<Value> = (0..n)
+            .map(|i| json!({"id": format!("i{i}"), "number": i.to_string(), "status": "Skipped"}))
+            .collect();
+        ok(json!({
+            "comic": [{"id": "2", "name": "Detective Comics", "totalIssues": total}],
+            "issues": list
+        }))
+    }
+
+    async fn get_comic_once(server: &MockServer, body: ResponseTemplate) {
+        Mock::given(method("GET"))
+            .and(path("/api"))
+            .and(query_param("cmd", "getComic"))
+            .respond_with(body)
+            .up_to_n_times(1)
+            .mount(server)
+            .await;
+    }
+
+    async fn added(server: &MockServer) {
+        reply(server, "getIndex", None, ok(json!([]))).await;
+        reply(server, "addComic", Some("2"), ok(json!("added"))).await;
+        reply(
+            server,
+            "queueIssue",
+            None,
+            ResponseTemplate::new(200).set_body_string("OK"),
+        )
+        .await;
+    }
+
+    #[test]
+    fn add_waits_for_a_partial_import_to_complete() {
+        crate::mock::run(async {
+            let server = MockServer::start().await;
+            added(&server).await;
+            get_comic_once(&server, issues(0, None)).await;
+            get_comic_once(&server, issues(2, Some(5))).await;
+            get_comic_once(&server, issues(4, Some(5))).await;
+            reply(&server, "getComic", None, issues(5, Some(5))).await;
+            let r = add("m", &client(&server), &["2".into()], true, true, FAST)
+                .await
+                .unwrap();
+            assert_eq!((r.added, r.queued, r.failed), (1, 5, 0));
+            let sent = cmds(&server.received_requests().await.unwrap());
+            assert_eq!(sent.iter().filter(|c| *c == "getComic").count(), 4);
+        })
+    }
+
+    #[test]
+    fn add_reports_a_stable_but_short_import_as_incomplete() {
+        crate::mock::run(async {
+            let server = MockServer::start().await;
+            added(&server).await;
+            reply(&server, "getComic", None, issues(3, Some(10))).await;
+            let r = add("m", &client(&server), &["2".into()], true, true, FAST)
+                .await
+                .unwrap();
+            assert_eq!((r.added, r.queued, r.failed), (1, 3, 1));
+            let err = r.series[0].error.as_deref().unwrap();
+            assert!(err.contains("incomplete: 3 of 10 issues loaded"), "{err}");
+            let sent = cmds(&server.received_requests().await.unwrap());
+            assert_eq!(sent.iter().filter(|c| *c == "getComic").count(), 2);
+        })
+    }
+
+    #[test]
+    fn add_reports_an_import_that_never_settles_as_incomplete() {
+        crate::mock::run(async {
+            let server = MockServer::start().await;
+            added(&server).await;
+            for n in 1..=FAST.attempts as usize {
+                get_comic_once(&server, issues(n, None)).await;
+            }
+            let r = add("m", &client(&server), &["2".into()], true, true, FAST)
+                .await
+                .unwrap();
+            assert_eq!(r.failed, 1);
+            let err = r.series[0].error.as_deref().unwrap();
+            assert!(
+                err.contains("incomplete: 5 of an unknown number of issues loaded"),
+                "{err}"
+            );
+            let sent = cmds(&server.received_requests().await.unwrap());
+            assert_eq!(
+                sent.iter().filter(|c| *c == "getComic").count(),
+                FAST.attempts as usize
+            );
         })
     }
 
@@ -407,6 +560,7 @@ mod tests {
                 &["1".into(), "2".into()],
                 true,
                 false,
+                FAST,
             )
             .await
             .unwrap();

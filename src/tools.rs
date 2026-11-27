@@ -495,7 +495,15 @@ fn default_true() -> bool {
 async fn mylar3_series_add(args: SeriesAddArgs, ctx: &ToolCtx) -> Result<AddReport> {
     execute::require_admin("mylar3.series.add", ctx)?;
     let m = connect(&args.name).await?;
-    watchlist::add(&args.name, &m, &args.ids, args.want, !ctx.dry_run()).await
+    watchlist::add(
+        &args.name,
+        &m,
+        &args.ids,
+        args.want,
+        !ctx.dry_run(),
+        watchlist::IMPORT_POLL,
+    )
+    .await
 }
 
 #[cfg(test)]

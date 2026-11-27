@@ -436,6 +436,7 @@ mod tests {
         Series {
             id: Some(id.into()),
             name: Some(name.into()),
+            total_issues: None,
         }
     }
 

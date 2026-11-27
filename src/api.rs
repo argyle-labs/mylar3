@@ -21,6 +21,9 @@ pub struct Series {
     pub id: Option<String>,
     #[serde(default)]
     pub name: Option<String>,
+    /// ComicVine's issue count for the series.
+    #[serde(rename = "totalIssues", default)]
+    pub total_issues: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
