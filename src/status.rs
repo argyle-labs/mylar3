@@ -144,6 +144,8 @@ pub struct AuditSummary {
     /// Series with an issue `series.want` can queue.
     pub wantable_series: usize,
     pub wantable_issues: usize,
+    /// Wantable issues with no IssueID; `series.want` reports them as error rows.
+    pub unqueueable_issues: usize,
     /// Series with an annual `series.want` can queue.
     pub wantable_annual_series: usize,
     pub wantable_annuals: usize,
@@ -291,6 +293,7 @@ fn summarize(a: &AuditReport, findings: &mut Vec<String>, notes: &mut Vec<String
     let summary = AuditSummary {
         wantable_series: a.series.iter().filter(|s| !s.missing.is_empty()).count(),
         wantable_issues: a.missing_issues,
+        unqueueable_issues: a.no_id_issues,
         wantable_annual_series: a
             .series
             .iter()
@@ -309,8 +312,12 @@ fn summarize(a: &AuditReport, findings: &mut Vec<String>, notes: &mut Vec<String
         errors: a.errors.len(),
     };
     if summary.wantable_series > 0 {
+        let unqueueable = match summary.unqueueable_issues {
+            0 => String::new(),
+            n => format!(" ({n} have no IssueID and cannot be queued)"),
+        };
         findings.push(format!(
-            "{} series have {} issues not Downloaded/Archived/Snatched/Ignored; \
+            "{} series have {} issues not Downloaded/Archived/Snatched/Ignored{unqueueable}; \
              mylar3.series.audit lists them, mylar3.series.want queues them",
             summary.wantable_series, summary.wantable_issues,
         ));
@@ -1221,6 +1228,44 @@ mod tests {
             number: n.map(str::to_string),
             status: Some(st.to_string()),
         }
+    }
+
+    #[test]
+    fn a_wantable_issue_with_no_id_is_named_unqueueable() {
+        let issues = [
+            row(None, Some("1"), "Wanted"),
+            row(Some("i2"), Some("2"), "Downloaded"),
+        ];
+        let a = crate::series::build_audit(
+            "m",
+            vec![crate::series::audit_series("1", None, None, &issues, &[])],
+            Vec::new(),
+        );
+        let s = build(
+            "m",
+            1,
+            &Wanted::default(),
+            &[],
+            Ok(ini(&[])),
+            Some(&a),
+            24,
+            now(),
+        );
+        let sum = s.audit.as_ref().unwrap();
+        assert_eq!(
+            (
+                sum.wantable_series,
+                sum.wantable_issues,
+                sum.unqueueable_issues
+            ),
+            (1, 1, 1)
+        );
+        assert!(s
+            .findings
+            .iter()
+            .any(|f| f.starts_with("1 series have 1 issues")
+                && f.contains("(1 have no IssueID and cannot be queued)")
+                && f.contains("series.want")));
     }
 
     #[test]
