@@ -227,6 +227,17 @@ impl Mylar {
         params: &[(&str, &str)],
         timeout: Option<Duration>,
     ) -> Result<ResponseBody> {
+        let what = format!("mylar {cmd}");
+        let (status, body) = self.api_send(cmd, params, timeout).await?;
+        self.success(&what, status, body)
+    }
+
+    async fn api_send(
+        &self,
+        cmd: &str,
+        params: &[(&str, &str)],
+        timeout: Option<Duration>,
+    ) -> Result<(u16, ResponseBody)> {
         let mut query = vec![("apikey", self.api_key.as_str()), ("cmd", cmd)];
         query.extend_from_slice(params);
         let url = format!("{}/api?{}", self.base, form_encode(&query));
@@ -235,8 +246,7 @@ impl Mylar {
         if let Some(t) = timeout {
             req = req.timeout(t);
         }
-        let (status, body) = self.send(req, &what).await?;
-        self.success(&what, status, body)
+        self.send(req, &what).await
     }
 
     async fn send(&self, req: RequestBuilder, what: &str) -> Result<(u16, ResponseBody)> {
@@ -356,16 +366,18 @@ impl Mylar {
     }
 
     pub async fn find_comic(&self, name: &str) -> Result<Vec<FoundComic>> {
-        let body = self
-            .api_raw_within("findComic", &[("name", name)], Some(FIND_COMIC_TIMEOUT))
+        // delegated-http reports a timeout and a connect failure as the same error, so the hint names both.
+        let (status, body) = self
+            .api_send("findComic", &[("name", name)], Some(FIND_COMIC_TIMEOUT))
             .await
             .map_err(|e| {
                 anyhow!(
-                    "{e:#}; findComic gave no answer within {}s: Mylar blocks it while its \
-                     search queue runs, so retry once the queue drains",
+                    "{e:#}; Mylar did not answer findComic (timed out after {}s, or unreachable). \
+                     If Mylar is reachable, its search queue may be busy; retry once it drains",
                     FIND_COMIC_TIMEOUT.as_secs()
                 )
             })?;
+        let body = self.success("mylar findComic", status, body)?;
         self.decode("findComic", body)
     }
 
@@ -926,6 +938,44 @@ mod tests {
             assert!(!err.contains("hunter2"), "{err}");
             let err = format!("{:#}", m.config_update(vec![]).await.unwrap_err());
             assert!(!err.contains("hunter2"), "{err}");
+        })
+    }
+
+    async fn find_comic_err(reply: ResponseTemplate) -> String {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api"))
+            .and(query_param("cmd", "findComic"))
+            .respond_with(reply)
+            .mount(&server)
+            .await;
+        let m = Mylar::new(&format!("{}/", server.uri()), "SECRETKEY123", None);
+        format!("{:#}", m.find_comic("Saga").await.unwrap_err())
+    }
+
+    #[test]
+    fn find_comic_http_status_has_no_busy_hint() {
+        crate::mock::run(async {
+            let err =
+                find_comic_err(ResponseTemplate::new(401).set_body_string("apikey=SECRETKEY123"))
+                    .await;
+            assert!(err.contains("HTTP 401"), "{err}");
+            assert!(!err.contains("search queue"), "{err}");
+            assert!(!err.contains("SECRETKEY123"), "{err}");
+        })
+    }
+
+    #[test]
+    fn find_comic_bad_apikey_has_no_busy_hint() {
+        crate::mock::run(async {
+            let err = find_comic_err(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "success": false,
+                "error": {"code": 460, "message": "Incorrect API key SECRETKEY123"}
+            })))
+            .await;
+            assert!(err.contains("Incorrect API key"), "{err}");
+            assert!(!err.contains("search queue"), "{err}");
+            assert!(!err.contains("SECRETKEY123"), "{err}");
         })
     }
 

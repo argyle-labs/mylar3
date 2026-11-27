@@ -497,11 +497,12 @@ mod tests {
     }
 
     #[test]
-    fn search_failure_names_the_busy_queue() {
+    fn search_transport_failure_hints_unreachable_or_busy() {
         crate::mock::run(async {
             let m = Mylar::new("http://unreachable.invalid", "KEY", None);
             let err = search("m", &m, "Saga").await.unwrap_err().to_string();
-            assert!(err.contains("search queue"), "{err}");
+            assert!(err.contains("or unreachable"), "{err}");
+            assert!(err.contains("search queue may be busy"), "{err}");
             assert!(!err.contains("KEY"), "{err}");
         })
     }
