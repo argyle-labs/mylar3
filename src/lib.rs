@@ -3,7 +3,6 @@
 pub mod acquisition;
 pub mod api;
 mod definitions;
-pub mod execute;
 pub mod ini;
 pub mod issues;
 pub mod logs;

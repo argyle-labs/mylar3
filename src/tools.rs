@@ -4,7 +4,6 @@ use plugin_toolkit::time;
 
 use crate::acquisition::{ClientProvider, ResolvedDownloadClient};
 use crate::api::Mylar;
-use crate::execute;
 use crate::issues::{self, FailReport, Include, QueueReport, WantedReport};
 use crate::logs::{self, LogsReport};
 use crate::reconcile::{self, ReconcileReport, ResolveReport};
@@ -129,7 +128,7 @@ fn default_missing_after_days() -> u32 {
     dry_run_aware = true
 )]
 async fn mylar3_snatched_resolve(args: ResolveArgs, ctx: &ToolCtx) -> Result<ResolveReport> {
-    execute::require_admin("mylar3.snatched.resolve", ctx)?;
+    require_admin("mylar3.snatched.resolve", ctx)?;
     let m = connect(&args.name).await?;
     reconcile::resolve(
         &args.name,
@@ -232,7 +231,7 @@ pub struct ConfigureArgs {
 )]
 async fn mylar3_configure(args: ConfigureArgs, ctx: &ToolCtx) -> Result<ConfigureReport> {
     const TOOL: &str = "mylar3.configure";
-    execute::require_admin(TOOL, ctx)?;
+    require_admin(TOOL, ctx)?;
     let dry_run = ctx.dry_run();
     let torrent = torrent_client(&args, dry_run, |name| {
         plugin_toolkit::secrets::get_required(name).map(|s| s.expose_secret().clone())
@@ -353,7 +352,7 @@ pub struct BacklogArgs {
 )]
 async fn mylar3_backlog_process(args: BacklogArgs, ctx: &ToolCtx) -> Result<BacklogProcess> {
     const TOOL: &str = "mylar3.backlog.process";
-    execute::require_admin(TOOL, ctx)?;
+    require_admin(TOOL, ctx)?;
     let m = connect(&args.name).await?;
     remediate::process_backlog(
         &args.name,
@@ -396,7 +395,7 @@ pub struct IssueArgs {
     execute_gated = true
 )]
 async fn mylar3_issue_queue(args: IssueArgs, ctx: &ToolCtx) -> Result<QueueReport> {
-    execute::require_admin("mylar3.issue.queue", ctx)?;
+    require_admin("mylar3.issue.queue", ctx)?;
     let m = connect(&args.name).await?;
     let target = issues::resolve(
         &m,
@@ -417,7 +416,7 @@ async fn mylar3_issue_queue(args: IssueArgs, ctx: &ToolCtx) -> Result<QueueRepor
     execute_gated = true
 )]
 async fn mylar3_issue_fail(args: IssueArgs, ctx: &ToolCtx) -> Result<FailReport> {
-    execute::require_admin("mylar3.issue.fail", ctx)?;
+    require_admin("mylar3.issue.fail", ctx)?;
     let m = connect(&args.name).await?;
     let target = issues::resolve(
         &m,
@@ -609,7 +608,7 @@ fn want_budget(limit: usize, pace_ms: u64) -> Result<media::Budget> {
     dry_run_aware = true
 )]
 async fn mylar3_series_add(args: SeriesAddArgs, ctx: &ToolCtx) -> Result<AddReport> {
-    execute::require_admin("mylar3.series.add", ctx)?;
+    require_admin("mylar3.series.add", ctx)?;
     let m = connect(&args.name).await?;
     watchlist::add(
         &args.name,
@@ -638,7 +637,7 @@ async fn mylar3_series_add(args: SeriesAddArgs, ctx: &ToolCtx) -> Result<AddRepo
     dry_run_aware = true
 )]
 async fn mylar3_series_want(args: SeriesWantArgs, ctx: &ToolCtx) -> Result<WantReport> {
-    execute::require_admin("mylar3.series.want", ctx)?;
+    require_admin("mylar3.series.want", ctx)?;
     let m = connect(&args.name).await?;
     series::want(
         &args.name,
