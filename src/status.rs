@@ -4,7 +4,7 @@ use std::time::Duration;
 use plugin_toolkit::prelude::*;
 use plugin_toolkit::time::Timestamp;
 
-use crate::api::{ConfigIni, IssueState, Mylar, Snatch, Wanted, WantedIssue};
+use crate::api::{BlockedProvider, ConfigIni, IssueState, Mylar, Snatch, Wanted, WantedIssue};
 use crate::series::AuditReport;
 
 const KEYS: &[&str] = &[
@@ -115,6 +115,15 @@ pub struct TorrentCheck {
 
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderBlock {
+    pub provider: String,
+    /// When Mylar searches the provider again, UTC as Mylar formats it.
+    pub resume: String,
+    pub reason: Option<String>,
+}
+
+#[orca_struct]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusReport {
     pub name: String,
     pub series: usize,
@@ -124,6 +133,10 @@ pub struct StatusReport {
     pub stuck_snatched: StuckSnatched,
     pub search: SearchCheck,
     pub torrents: TorrentCheck,
+    /// Providers Mylar has stopped searching until their resume time.
+    pub blocked_providers: Vec<ProviderBlock>,
+    /// Why the provider blocklist could not be read.
+    pub blocked_providers_error: Option<String>,
     /// Series audit totals; only present when `deep` was requested.
     pub audit: Option<AuditSummary>,
     /// Why the settings table could not be read.
@@ -165,20 +178,55 @@ pub async fn status(name: &str, m: &Mylar, stuck_hours: u32, deep: bool) -> Resu
     let wanted = m.wanted().await?;
     let history = current(m, m.history().await?, stuck_hours, Timestamp::now()).await?;
     let config = m.config().await;
+    let blocks = m.blocked_providers().await;
     let audit = match deep {
         true => Some(crate::series::audit_index(name, m, &index, None).await?),
         false => None,
     };
-    Ok(build(
-        name,
-        index.len(),
-        &wanted,
-        &history,
-        config,
-        audit.as_ref(),
-        stuck_hours,
-        Timestamp::now(),
+    Ok(with_provider_blocks(
+        build(
+            name,
+            index.len(),
+            &wanted,
+            &history,
+            config,
+            audit.as_ref(),
+            stuck_hours,
+            Timestamp::now(),
+        ),
+        blocks,
     ))
+}
+
+pub fn with_provider_blocks(
+    mut report: StatusReport,
+    blocks: Result<Vec<BlockedProvider>>,
+) -> StatusReport {
+    match blocks {
+        Ok(blocks) => {
+            for b in &blocks {
+                report.findings.push(format!(
+                    "provider {} is blocked until {} UTC: {}",
+                    b.provider,
+                    b.resume,
+                    b.reason.as_deref().unwrap_or("no reason given"),
+                ));
+            }
+            report.blocked_providers = blocks
+                .into_iter()
+                .map(|b| ProviderBlock {
+                    provider: b.provider,
+                    resume: b.resume,
+                    reason: b.reason,
+                })
+                .collect();
+        }
+        Err(e) => report.blocked_providers_error = Some(e.to_string()),
+    }
+    report.healthy = report.healthy
+        && report.blocked_providers.is_empty()
+        && report.blocked_providers_error.is_none();
+    report
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -281,6 +329,8 @@ pub fn build(
         stuck_snatched,
         search,
         torrents,
+        blocked_providers: Vec::new(),
+        blocked_providers_error: None,
         audit,
         config_error,
         unknown,
@@ -1337,5 +1387,44 @@ mod tests {
             .iter()
             .any(|n| n.starts_with("1 series number far past their issue count")));
         assert!(s.healthy);
+    }
+
+    #[test]
+    fn blocked_providers_are_findings_with_resume_and_reason() {
+        let clean = || {
+            build(
+                "m",
+                0,
+                &Wanted::default(),
+                &[],
+                Ok(ini(&[])),
+                None,
+                24,
+                now(),
+            )
+        };
+        assert!(clean().healthy);
+        let s = with_provider_blocks(
+            clean(),
+            Ok(vec![BlockedProvider {
+                provider: "Prowlarr (torznab)".into(),
+                resume: "2026-12-08 3:04:05 PM".into(),
+                reason: Some("API Limit reached".into()),
+            }]),
+        );
+        assert!(!s.healthy);
+        assert_eq!(s.blocked_providers[0].provider, "Prowlarr (torznab)");
+        assert_eq!(
+            s.findings,
+            ["provider Prowlarr (torznab) is blocked until 2026-12-08 3:04:05 PM UTC: API Limit reached"]
+        );
+        let none = with_provider_blocks(clean(), Ok(Vec::new()));
+        assert!(none.healthy && none.findings.is_empty());
+        let unread = with_provider_blocks(clean(), Err(anyhow!("mylar /blockProviders: 401")));
+        assert!(!unread.healthy && unread.blocked_providers.is_empty());
+        assert_eq!(
+            unread.blocked_providers_error.as_deref(),
+            Some("mylar /blockProviders: 401")
+        );
     }
 }

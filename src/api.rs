@@ -61,6 +61,17 @@ pub struct Wanted {
     pub annuals: Vec<WantedIssue>,
 }
 
+/// One entry of Mylar's in-memory provider blocklist, from the web UI's `/blockProviders`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(crate = "plugin_toolkit::serde")]
+pub struct BlockedProvider {
+    pub provider: String,
+    /// UTC, as Mylar formats it, e.g. `2026-12-08 3:04:05 PM`.
+    pub resume: String,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(crate = "plugin_toolkit::serde")]
 pub struct Snatch {
@@ -550,6 +561,27 @@ impl Mylar {
         }
     }
 
+    pub async fn blocked_providers(&self) -> Result<Vec<BlockedProvider>> {
+        let what = "mylar /blockProviders";
+        let url = format!("{}/blockProviders", self.base);
+        let (status, body) = self.send(self.web(self.http.get(url))?, what).await?;
+        if status == 401 {
+            bail!(
+                "mylar /blockProviders: 401 — the web UI uses basic auth; set the endpoint's \
+                 web_username/web_password"
+            );
+        }
+        match self.success(what, status, body)? {
+            ResponseBody::Json { json } => serde_json::from_value(json)
+                .map_err(|e| anyhow!("decode mylar /blockProviders: {e}")),
+            ResponseBody::Text { .. } => bail!(
+                "mylar /blockProviders returned HTML (the forms login page): the web UI uses \
+                 forms login (authentication=2), which needs a cookie session the toolkit \
+                 HTTP client cannot establish"
+            ),
+        }
+    }
+
     pub async fn log(&self, search: &str, offset: usize, lines: usize) -> Result<LogPage> {
         let what = "mylar /getLog";
         let offset = offset.to_string();
@@ -880,6 +912,46 @@ mod tests {
             assert_eq!(ini.int("usenet_retention"), Some(3500));
             assert!(ini.has("sab_host"));
             assert_eq!(ini.get("sab_host"), None);
+        })
+    }
+
+    #[test]
+    fn blocked_providers_reads_the_web_blocklist() {
+        crate::mock::run(async {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/blockProviders"))
+                .and(header("authorization", "Basic YWRtaW46cEBzcw=="))
+                .respond_with(ResponseTemplate::new(200).set_body_string(
+                    r#"[{"provider": "Prowlarr (torznab)", "resume": "2026-12-08 3:04:05 PM", "reason": "API Limit reached"}, {"provider": "DEM", "resume": "2026-12-08 4:00:00 PM", "reason": null}]"#,
+                ))
+                .mount(&server)
+                .await;
+            let m = Mylar::new(&server.uri(), "KEY", Some(("admin".into(), "p@ss".into())));
+            let blocks = m.blocked_providers().await.unwrap();
+            assert_eq!(blocks.len(), 2);
+            assert_eq!(blocks[0].provider, "Prowlarr (torznab)");
+            assert_eq!(blocks[0].resume, "2026-12-08 3:04:05 PM");
+            assert_eq!(blocks[0].reason.as_deref(), Some("API Limit reached"));
+            assert_eq!(blocks[1].reason, None);
+        })
+    }
+
+    #[test]
+    fn blocked_providers_names_forms_login() {
+        crate::mock::run(async {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/blockProviders"))
+                .respond_with(ResponseTemplate::new(200).set_body_string("<html>login</html>"))
+                .mount(&server)
+                .await;
+            let err = client(&server)
+                .blocked_providers()
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("forms login"), "{err}");
         })
     }
 

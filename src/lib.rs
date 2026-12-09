@@ -103,6 +103,12 @@ impl ServiceBackend for Mylar3Backend {
                 }
                 detail.push_str(&format!("settings unknown: {e}"));
             }
+            if let Some(e) = &s.blocked_providers_error {
+                if !detail.is_empty() {
+                    detail.push_str("; ");
+                }
+                detail.push_str(&format!("provider blocklist unknown: {e}"));
+            }
             Ok(ServiceStatus {
                 healthy: s.healthy,
                 detail,
