@@ -105,7 +105,8 @@ False), fails if the settings changed since the plan, and fails, listing what
 moved, if anything besides the planned changes moved on write. Without `--usenet-retention` it only
 raises retention, to the larger of 6000 and the days back to the oldest Wanted
 issue, and turns `failed_download_handling` on unless
-`--failed-download-handling false` is given. `backlog.process` only accepts a folder inside
+`--failed-download-handling false` is given. `backlog.process` queues Mylar's post-processor
+(`--dry-run` only reports the checked folder); it only accepts a folder inside
 `sab_directory` or `check_folder` and clear of the library.
 
 `status`, `configure` and `backlog.process` all read Mylar's settings from the

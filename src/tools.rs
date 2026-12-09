@@ -342,7 +342,7 @@ pub struct BacklogArgs {
     pub stuck_hours: u32,
 }
 
-/// Queue Mylar's post-processor over a completed-downloads folder.
+/// Queue Mylar's post-processor over a completed-downloads folder; with `dryRun`, only reports the checked folder and queues nothing.
 #[orca_tool(
     domain = "mylar3",
     verb = "backlog.process",
