@@ -46,7 +46,7 @@ pub struct ReconciledSnatch {
     pub nzo_id: Option<String>,
     /// Snatched rows Mylar holds for this issue.
     pub grabs: usize,
-    /// `sab_completed`, `sab_failed`, `sab_pending`, `sab_missing`, `name_mismatch` or `not_sab` (a torrent grab).
+    /// `sab_completed`, `sab_failed`, `sab_pending`, `sab_missing`, `name_mismatch` or `not_sab` (not handled by SABnzbd: torrent or DDL).
     pub class: String,
     /// `nzo_id` or `name`.
     pub matched_by: Option<String>,
@@ -586,33 +586,47 @@ fn slot_name(s: &HistorySlot) -> &str {
         .unwrap_or_default()
 }
 
-/// Mylar records torznab grabs as `<name> (torznab)` and its built-in torrent providers by bare name.
-fn torrent_grab(provider: Option<&str>) -> bool {
+/// Mylar records torznab grabs as `<name> (torznab)`, its built-in torrent providers by bare
+/// name and DDL as `DDL(...)`; pack grabs found via RSS keep a trailing ` [RSS]`.
+fn not_sab_grab(provider: Option<&str>) -> bool {
     provider.is_some_and(|p| {
         let p = p.trim();
-        p.ends_with("(torznab)") || matches!(p, "32P" | "WWT" | "DEM" | "Public Torrents")
+        let p = p.strip_suffix("[RSS]").unwrap_or(p).trim_end();
+        p.ends_with("(torznab)") || p.starts_with("DDL") || matches!(p, "32P" | "WWT" | "DEM")
     })
 }
 
 fn classify(s: &Snatch, grabs: usize, index: &SlotIndex, category: &str) -> ReconciledSnatch {
-    let not_sab = torrent_grab(s.provider.as_deref());
     let nzo_id = s
         .hash
         .clone()
         .filter(|h| !h.trim().is_empty() && h != "None");
     let comic = s.comic_name.clone().unwrap_or_default();
     let issue = s.issue_number.clone().unwrap_or_default();
+    if not_sab_grab(s.provider.as_deref()) {
+        return ReconciledSnatch {
+            issue_id: s.issue_id.clone().unwrap_or_default(),
+            comic_id: s.comic_id.clone(),
+            comic,
+            issue,
+            snatched_at: s.date_added.clone().unwrap_or_default(),
+            provider: s.provider.clone(),
+            nzo_id,
+            grabs,
+            class: "not_sab".to_string(),
+            matched_by: None,
+            sab: None,
+            sab_matches: 0,
+            candidates: Vec::new(),
+            review: None,
+        };
+    }
     let comic_tokens = series_tokens(&comic);
     let by_id: Vec<&HistorySlot> = nzo_id
         .as_deref()
-        .filter(|_| !not_sab)
         .map(|id| index.by_nzo(id))
         .unwrap_or_default();
-    let series = if not_sab {
-        Vec::new()
-    } else {
-        index.series(&comic_tokens)
-    };
+    let series = index.series(&comic_tokens);
     let named: Vec<&HistorySlot> = series
         .iter()
         .filter(|(t, _)| issue_matches(&issue, t) && same_series(&comic_tokens, &issue, t))
@@ -653,7 +667,6 @@ fn classify(s: &Snatch, grabs: usize, index: &SlotIndex, category: &str) -> Reco
         .max_by_key(|slot| (slot.completed.is_none(), slot.completed))
         .copied();
     let class = match newest.map(|slot| slot.status.as_deref().unwrap_or_default()) {
-        None if not_sab => "not_sab",
         Some("Completed") => "sab_completed",
         Some("Failed") => "sab_failed",
         Some(_) => "sab_pending",
@@ -1143,7 +1156,7 @@ mod tests {
     }
 
     #[test]
-    fn torrent_grabs_are_not_sab() {
+    fn torrent_and_ddl_grabs_are_not_sab() {
         let at = old();
         let torrent = |id: &str, issue: &str, provider: &str| Snatch {
             provider: Some(provider.into()),
@@ -1153,6 +1166,11 @@ mod tests {
             torrent("1", "1", "The Pirate Bay (torznab)"),
             torrent("2", "2", "DEM"),
             snatch("3", "Saga", "3", &at, None),
+            torrent("4", "4", "Prowlarr (torznab) [RSS]"),
+            torrent("5", "5", "DEM [RSS]"),
+            torrent("6", "6", "DDL(GetComics)"),
+            torrent("7", "7", "DDL(External)"),
+            torrent("8", "8", "NZBgeek (newznab) [RSS]"),
         ];
         let slots = vec![slot("a", "Saga 001 (2012) (Digital)", "Completed", 10)];
         let r = build(
@@ -1167,13 +1185,14 @@ mod tests {
             Page::default(),
         );
         let by_id = |id: &str| r.rows.iter().find(|r| r.issue_id == id).unwrap();
-        for id in ["1", "2"] {
+        for id in ["1", "2", "4", "5", "6", "7"] {
             let row = by_id(id);
             assert_eq!(row.class, "not_sab");
             assert!(row.sab.is_none() && row.matched_by.is_none() && row.candidates.is_empty());
         }
         assert_eq!(by_id("3").class, "name_mismatch");
-        assert_eq!((r.summary.not_sab, r.summary.sab_missing), (2, 0));
+        assert_eq!(by_id("8").class, "name_mismatch");
+        assert_eq!(r.summary.not_sab, 6);
         assert!(actions(&r.rows, Some(&guard()))
             .iter()
             .filter(|g| g.class == "not_sab")
