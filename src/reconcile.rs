@@ -46,7 +46,7 @@ pub struct ReconciledSnatch {
     pub nzo_id: Option<String>,
     /// Snatched rows Mylar holds for this issue.
     pub grabs: usize,
-    /// `sab_completed`, `sab_failed`, `sab_pending`, `sab_missing` or `name_mismatch`.
+    /// `sab_completed`, `sab_failed`, `sab_pending`, `sab_missing`, `name_mismatch` or `not_sab` (a torrent grab).
     pub class: String,
     /// `nzo_id` or `name`.
     pub matched_by: Option<String>,
@@ -69,6 +69,7 @@ pub struct ReconcileSummary {
     pub sab_pending: usize,
     pub sab_missing: usize,
     pub name_mismatch: usize,
+    pub not_sab: usize,
 }
 
 #[orca_struct]
@@ -535,6 +536,7 @@ pub fn classify_all(
                 "sab_failed" => summary.sab_failed += 1,
                 "sab_pending" => summary.sab_pending += 1,
                 "name_mismatch" => summary.name_mismatch += 1,
+                "not_sab" => summary.not_sab += 1,
                 _ => summary.sab_missing += 1,
             }
             row
@@ -584,7 +586,16 @@ fn slot_name(s: &HistorySlot) -> &str {
         .unwrap_or_default()
 }
 
+/// Mylar records torznab grabs as `<name> (torznab)` and its built-in torrent providers by bare name.
+fn torrent_grab(provider: Option<&str>) -> bool {
+    provider.is_some_and(|p| {
+        let p = p.trim();
+        p.ends_with("(torznab)") || matches!(p, "32P" | "WWT" | "DEM" | "Public Torrents")
+    })
+}
+
 fn classify(s: &Snatch, grabs: usize, index: &SlotIndex, category: &str) -> ReconciledSnatch {
+    let not_sab = torrent_grab(s.provider.as_deref());
     let nzo_id = s
         .hash
         .clone()
@@ -594,9 +605,14 @@ fn classify(s: &Snatch, grabs: usize, index: &SlotIndex, category: &str) -> Reco
     let comic_tokens = series_tokens(&comic);
     let by_id: Vec<&HistorySlot> = nzo_id
         .as_deref()
+        .filter(|_| !not_sab)
         .map(|id| index.by_nzo(id))
         .unwrap_or_default();
-    let series = index.series(&comic_tokens);
+    let series = if not_sab {
+        Vec::new()
+    } else {
+        index.series(&comic_tokens)
+    };
     let named: Vec<&HistorySlot> = series
         .iter()
         .filter(|(t, _)| issue_matches(&issue, t) && same_series(&comic_tokens, &issue, t))
@@ -637,6 +653,7 @@ fn classify(s: &Snatch, grabs: usize, index: &SlotIndex, category: &str) -> Reco
         .max_by_key(|slot| (slot.completed.is_none(), slot.completed))
         .copied();
     let class = match newest.map(|slot| slot.status.as_deref().unwrap_or_default()) {
+        None if not_sab => "not_sab",
         Some("Completed") => "sab_completed",
         Some("Failed") => "sab_failed",
         Some(_) => "sab_pending",
@@ -1120,8 +1137,47 @@ mod tests {
                 sab_pending: 1,
                 sab_missing: 1,
                 name_mismatch: 1,
+                not_sab: 0,
             }
         );
+    }
+
+    #[test]
+    fn torrent_grabs_are_not_sab() {
+        let at = old();
+        let torrent = |id: &str, issue: &str, provider: &str| Snatch {
+            provider: Some(provider.into()),
+            ..snatch(id, "Saga", issue, &at, Some("ABCDEF0123"))
+        };
+        let history = vec![
+            torrent("1", "1", "The Pirate Bay (torznab)"),
+            torrent("2", "2", "DEM"),
+            snatch("3", "Saga", "3", &at, None),
+        ];
+        let slots = vec![slot("a", "Saga 001 (2012) (Digital)", "Completed", 10)];
+        let r = build(
+            "m",
+            "http://sab",
+            "comics",
+            &history,
+            &[],
+            &slots,
+            24,
+            now(),
+            Page::default(),
+        );
+        let by_id = |id: &str| r.rows.iter().find(|r| r.issue_id == id).unwrap();
+        for id in ["1", "2"] {
+            let row = by_id(id);
+            assert_eq!(row.class, "not_sab");
+            assert!(row.sab.is_none() && row.matched_by.is_none() && row.candidates.is_empty());
+        }
+        assert_eq!(by_id("3").class, "name_mismatch");
+        assert_eq!((r.summary.not_sab, r.summary.sab_missing), (2, 0));
+        assert!(actions(&r.rows, Some(&guard()))
+            .iter()
+            .filter(|g| g.class == "not_sab")
+            .all(|g| g.action == "none"));
     }
 
     #[test]
