@@ -117,7 +117,7 @@ pub struct TorrentCheck {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderBlock {
     pub provider: String,
-    /// When Mylar searches the provider again, UTC as Mylar formats it.
+    /// When Mylar searches the provider again: RFC 3339 UTC, or Mylar's text if it did not parse.
     pub resume: String,
     pub reason: Option<String>,
 }
@@ -133,9 +133,9 @@ pub struct StatusReport {
     pub stuck_snatched: StuckSnatched,
     pub search: SearchCheck,
     pub torrents: TorrentCheck,
-    /// Providers Mylar has stopped searching until their resume time.
+    /// Providers Mylar has stopped searching until their resume time; reported as notes.
     pub blocked_providers: Vec<ProviderBlock>,
-    /// Why the provider blocklist could not be read.
+    /// Why the provider blocklist could not be read; does not affect `healthy`.
     pub blocked_providers_error: Option<String>,
     /// Series audit totals; only present when `deep` was requested.
     pub audit: Option<AuditSummary>,
@@ -183,50 +183,17 @@ pub async fn status(name: &str, m: &Mylar, stuck_hours: u32, deep: bool) -> Resu
         true => Some(crate::series::audit_index(name, m, &index, None).await?),
         false => None,
     };
-    Ok(with_provider_blocks(
-        build(
-            name,
-            index.len(),
-            &wanted,
-            &history,
-            config,
-            audit.as_ref(),
-            stuck_hours,
-            Timestamp::now(),
-        ),
+    Ok(build(
+        name,
+        index.len(),
+        &wanted,
+        &history,
+        config,
+        audit.as_ref(),
+        stuck_hours,
+        Timestamp::now(),
         blocks,
     ))
-}
-
-pub fn with_provider_blocks(
-    mut report: StatusReport,
-    blocks: Result<Vec<BlockedProvider>>,
-) -> StatusReport {
-    match blocks {
-        Ok(blocks) => {
-            for b in &blocks {
-                report.findings.push(format!(
-                    "provider {} is blocked until {} UTC: {}",
-                    b.provider,
-                    b.resume,
-                    b.reason.as_deref().unwrap_or("no reason given"),
-                ));
-            }
-            report.blocked_providers = blocks
-                .into_iter()
-                .map(|b| ProviderBlock {
-                    provider: b.provider,
-                    resume: b.resume,
-                    reason: b.reason,
-                })
-                .collect();
-        }
-        Err(e) => report.blocked_providers_error = Some(e.to_string()),
-    }
-    report.healthy = report.healthy
-        && report.blocked_providers.is_empty()
-        && report.blocked_providers_error.is_none();
-    report
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -239,6 +206,7 @@ pub fn build(
     audit: Option<&AuditReport>,
     stuck_hours: u32,
     now: Timestamp,
+    blocks: Result<Vec<BlockedProvider>>,
 ) -> StatusReport {
     let (ini, config_error) = match config {
         Ok(ini) => (ini, None),
@@ -318,6 +286,18 @@ pub fn build(
     }
     let mut notes = Vec::new();
     let audit = audit.map(|a| summarize(a, &mut findings, &mut notes));
+    let (blocked_providers, blocked_providers_error) = match blocks {
+        Ok(blocks) => (active_blocks(blocks, now), None),
+        Err(e) => (Vec::new(), Some(e.to_string())),
+    };
+    for b in &blocked_providers {
+        notes.push(format!(
+            "warning: provider {} is blocked until {}: {}",
+            b.provider,
+            b.resume,
+            b.reason.as_deref().unwrap_or("no reason given"),
+        ));
+    }
 
     StatusReport {
         name: name.to_string(),
@@ -329,14 +309,53 @@ pub fn build(
         stuck_snatched,
         search,
         torrents,
-        blocked_providers: Vec::new(),
-        blocked_providers_error: None,
+        blocked_providers,
+        blocked_providers_error,
         audit,
         config_error,
         unknown,
         findings,
         notes,
     }
+}
+
+/// Mylar only purges a block when it next searches that provider, so expired entries linger.
+fn active_blocks(blocks: Vec<BlockedProvider>, now: Timestamp) -> Vec<ProviderBlock> {
+    blocks
+        .into_iter()
+        .filter_map(|b| {
+            let resume = match parse_mylar_resume(&b.resume) {
+                Some(t) if t.unix_seconds() <= now.unix_seconds() => return None,
+                Some(t) => t.to_rfc3339(),
+                None => b.resume,
+            };
+            Some(ProviderBlock {
+                provider: b.provider,
+                resume,
+                reason: b.reason,
+            })
+        })
+        .collect()
+}
+
+/// Parses Mylar's `%Y-%m-%d %-I:%M:%S %p` UTC resume time.
+fn parse_mylar_resume(s: &str) -> Option<Timestamp> {
+    let mut parts = s.split_whitespace();
+    let (date, time, meridiem) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() {
+        return None;
+    }
+    let mut hms = time.split(':').map(|n| n.parse::<u32>().ok());
+    let (h, m, sec) = (hms.next()??, hms.next()??, hms.next()??);
+    if hms.next().is_some() || !(1..=12).contains(&h) {
+        return None;
+    }
+    let hour = match meridiem {
+        "AM" => h % 12,
+        "PM" => h % 12 + 12,
+        _ => return None,
+    };
+    Timestamp::parse_rfc3339(&format!("{date}T{hour:02}:{m:02}:{sec:02}Z")).ok()
 }
 
 fn summarize(a: &AuditReport, findings: &mut Vec<String>, notes: &mut Vec<String>) -> AuditSummary {
@@ -805,6 +824,7 @@ mod tests {
             None,
             24,
             now(),
+            Ok(Vec::new()),
         );
         assert_eq!(s.retention.cutoff_date.as_deref(), Some("2017-03-06"));
         assert_eq!(
@@ -828,6 +848,7 @@ mod tests {
             None,
             24,
             now(),
+            Ok(Vec::new()),
         );
         assert_eq!(s.retention.drift, Some(false));
 
@@ -840,6 +861,7 @@ mod tests {
             None,
             24,
             now(),
+            Ok(Vec::new()),
         );
         assert_eq!(s.retention.drift, Some(false));
     }
@@ -867,6 +889,7 @@ mod tests {
             None,
             24,
             now(),
+            Ok(Vec::new()),
         );
         assert_eq!(s.config_error.as_deref(), Some("forms login"));
         assert_eq!(s.unknown.len(), KEYS.len());
@@ -901,6 +924,7 @@ mod tests {
             None,
             24,
             now(),
+            Ok(Vec::new()),
         );
         assert_eq!(s.stuck_snatched.count, 1);
         assert_eq!(s.stuck_snatched.repeat_grabbed, 1);
@@ -918,6 +942,7 @@ mod tests {
             None,
             1,
             now(),
+            Ok(Vec::new()),
         );
         assert_eq!(s.stuck_snatched.count, 2);
     }
@@ -945,6 +970,7 @@ mod tests {
                 None,
                 24,
                 now(),
+                Ok(Vec::new()),
             )
         };
         let s = at("False");
@@ -964,6 +990,7 @@ mod tests {
             None,
             24,
             now(),
+            Ok(Vec::new()),
         );
         assert!(s.findings[0].starts_with("failed_download_handling is off"));
     }
@@ -980,7 +1007,17 @@ mod tests {
             ("enable_check_folder", "False"),
             ("post_processing", "True"),
         ]);
-        let s = build("m", 0, &Wanted::default(), &[], Ok(off), None, 24, now());
+        let s = build(
+            "m",
+            0,
+            &Wanted::default(),
+            &[],
+            Ok(off),
+            None,
+            24,
+            now(),
+            Ok(Vec::new()),
+        );
         assert_eq!(s.post_processing.nzb_downloader.as_deref(), Some("sabnzbd"));
         assert_eq!(s.post_processing.sab_api_key_set, Some(true));
         assert!(
@@ -990,7 +1027,17 @@ mod tests {
         );
 
         let none = ini(&[("newznab", "True"), ("nzb_downloader", "3")]);
-        let s = build("m", 0, &Wanted::default(), &[], Ok(none), None, 24, now());
+        let s = build(
+            "m",
+            0,
+            &Wanted::default(),
+            &[],
+            Ok(none),
+            None,
+            24,
+            now(),
+            Ok(Vec::new()),
+        );
         assert!(s.findings.iter().any(|f| f.contains("no search providers")));
     }
 
@@ -1005,6 +1052,7 @@ mod tests {
             None,
             24,
             now(),
+            Ok(Vec::new()),
         );
         assert_eq!(ok.search.search_delay_minutes, Some(5));
         assert_eq!(ok.search.search_delay_valid, Some(true));
@@ -1017,6 +1065,7 @@ mod tests {
             None,
             24,
             now(),
+            Ok(Vec::new()),
         );
         assert_eq!(bad.search.search_delay_valid, Some(false));
     }
@@ -1030,7 +1079,17 @@ mod tests {
             ("torrent_downloader", "5"),
             ("qbittorrent_host", "None"),
         ]);
-        let s = build("m", 0, &Wanted::default(), &[], Ok(cfg), None, 24, now());
+        let s = build(
+            "m",
+            0,
+            &Wanted::default(),
+            &[],
+            Ok(cfg),
+            None,
+            24,
+            now(),
+            Ok(Vec::new()),
+        );
         assert_eq!(s.torrents.downloader.as_deref(), Some("qbittorrent"));
         assert_eq!(s.torrents.client_configured, Some(false));
         assert_eq!(s.torrents.drift, Some(true));
@@ -1042,7 +1101,17 @@ mod tests {
             ("torrent_downloader", "5"),
             ("qbittorrent_host", "http://10.0.0.16:8080"),
         ]);
-        let s = build("m", 0, &Wanted::default(), &[], Ok(cfg), None, 24, now());
+        let s = build(
+            "m",
+            0,
+            &Wanted::default(),
+            &[],
+            Ok(cfg),
+            None,
+            24,
+            now(),
+            Ok(Vec::new()),
+        );
         assert_eq!(s.torrents.drift, Some(false));
     }
 
@@ -1240,6 +1309,7 @@ mod tests {
             Some(&a),
             24,
             now(),
+            Ok(Vec::new()),
         );
         assert_eq!(s.audit.as_ref().unwrap().gaps, 1);
         assert_eq!(s.notes.len(), 1);
@@ -1253,6 +1323,7 @@ mod tests {
             None,
             24,
             now(),
+            Ok(Vec::new()),
         );
         assert_eq!(s.findings, clean.findings);
         assert_eq!(s.healthy, clean.healthy);
@@ -1270,6 +1341,7 @@ mod tests {
             Some(&a),
             24,
             now(),
+            Ok(Vec::new()),
         );
         assert!(!s.healthy);
         assert!(s.notes.is_empty());
@@ -1303,6 +1375,7 @@ mod tests {
             Some(&a),
             24,
             now(),
+            Ok(Vec::new()),
         );
         let sum = s.audit.as_ref().unwrap();
         assert_eq!(
@@ -1346,6 +1419,7 @@ mod tests {
             Some(&a),
             24,
             now(),
+            Ok(Vec::new()),
         );
         let sum = s.audit.as_ref().unwrap();
         assert_eq!((sum.wantable_series, sum.wantable_issues), (0, 0));
@@ -1379,6 +1453,7 @@ mod tests {
             Some(&a),
             24,
             now(),
+            Ok(Vec::new()),
         );
         assert_eq!(s.audit.as_ref().unwrap().renumbered_or_sparse, 1);
         assert_eq!(s.audit.as_ref().unwrap().gaps, 0);
@@ -1389,42 +1464,78 @@ mod tests {
         assert!(s.healthy);
     }
 
+    fn block(resume: &str) -> BlockedProvider {
+        BlockedProvider {
+            provider: "Prowlarr (torznab)".into(),
+            resume: resume.into(),
+            reason: Some("API Limit reached".into()),
+        }
+    }
+
+    fn with_blocks(blocks: Result<Vec<BlockedProvider>>) -> StatusReport {
+        let at = Timestamp::parse_rfc3339("2026-12-08T15:00:00Z").unwrap();
+        build(
+            "m",
+            0,
+            &Wanted::default(),
+            &[],
+            Ok(ini(&[])),
+            None,
+            24,
+            at,
+            blocks,
+        )
+    }
+
     #[test]
-    fn blocked_providers_are_findings_with_resume_and_reason() {
-        let clean = || {
-            build(
-                "m",
-                0,
-                &Wanted::default(),
-                &[],
-                Ok(ini(&[])),
-                None,
-                24,
-                now(),
-            )
-        };
-        assert!(clean().healthy);
-        let s = with_provider_blocks(
-            clean(),
-            Ok(vec![BlockedProvider {
-                provider: "Prowlarr (torznab)".into(),
-                resume: "2026-12-08 3:04:05 PM".into(),
-                reason: Some("API Limit reached".into()),
-            }]),
-        );
-        assert!(!s.healthy);
-        assert_eq!(s.blocked_providers[0].provider, "Prowlarr (torznab)");
+    fn mylar_resume_parses_as_utc() {
+        let t = |s| parse_mylar_resume(s).map(|t| t.to_rfc3339());
         assert_eq!(
-            s.findings,
-            ["provider Prowlarr (torznab) is blocked until 2026-12-08 3:04:05 PM UTC: API Limit reached"]
+            t("2026-12-08 3:04:05 PM"),
+            Some("2026-12-08T15:04:05Z".into())
         );
-        let none = with_provider_blocks(clean(), Ok(Vec::new()));
-        assert!(none.healthy && none.findings.is_empty());
-        let unread = with_provider_blocks(clean(), Err(anyhow!("mylar /blockProviders: 401")));
-        assert!(!unread.healthy && unread.blocked_providers.is_empty());
         assert_eq!(
-            unread.blocked_providers_error.as_deref(),
-            Some("mylar /blockProviders: 401")
+            t("2026-12-08 12:00:00 AM"),
+            Some("2026-12-08T00:00:00Z".into())
+        );
+        assert_eq!(
+            t("2026-12-08 12:30:00 PM"),
+            Some("2026-12-08T12:30:00Z".into())
+        );
+        assert_eq!(t("2026-12-08 13:00:00 PM"), None);
+        assert_eq!(t("soon"), None);
+    }
+
+    #[test]
+    fn active_blocks_are_warnings_and_keep_status_healthy() {
+        let s = with_blocks(Ok(vec![block("2026-12-08 3:04:05 PM")]));
+        assert!(s.healthy && s.findings.is_empty());
+        assert_eq!(s.blocked_providers[0].resume, "2026-12-08T15:04:05Z");
+        assert_eq!(
+            s.notes,
+            ["warning: provider Prowlarr (torznab) is blocked until 2026-12-08T15:04:05Z: API Limit reached"]
+        );
+    }
+
+    #[test]
+    fn expired_blocks_are_dropped() {
+        let s = with_blocks(Ok(vec![block("2026-12-08 2:59:59 PM")]));
+        assert!(s.blocked_providers.is_empty() && s.notes.is_empty());
+    }
+
+    #[test]
+    fn unparseable_resume_is_kept_raw() {
+        let s = with_blocks(Ok(vec![block("tomorrow-ish")]));
+        assert_eq!(s.blocked_providers[0].resume, "tomorrow-ish");
+    }
+
+    #[test]
+    fn blocklist_read_error_never_affects_healthy() {
+        let s = with_blocks(Err(anyhow!("mylar /blockProviders: HTTP 404")));
+        assert!(s.healthy && s.blocked_providers.is_empty() && s.findings.is_empty());
+        assert_eq!(
+            s.blocked_providers_error.as_deref(),
+            Some("mylar /blockProviders: HTTP 404")
         );
     }
 }

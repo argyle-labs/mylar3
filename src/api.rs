@@ -504,18 +504,11 @@ impl Mylar {
         let url = format!("{}{route}?{}", self.base, form_encode(query));
         let (status, body) = self.send(self.web(self.http.get(url))?, &what).await?;
         if status == 401 {
-            bail!(
-                "{what}: 401 — the web UI uses basic auth; set the endpoint's \
-                 web_username/web_password"
-            );
+            return Err(basic_auth_required(&what));
         }
         match self.success(&what, status, body)? {
             ResponseBody::Text { text } if text.trim().is_empty() => Ok(()),
-            ResponseBody::Text { .. } => bail!(
-                "{what} returned HTML (the forms login page): the web UI uses forms login \
-                 (authentication=2), which needs a cookie session the toolkit HTTP client \
-                 cannot establish"
-            ),
+            ResponseBody::Text { .. } => Err(forms_login(&what)),
             ResponseBody::Json { json } => bail!(
                 "{what}: unexpected reply: {}",
                 clip(&self.redact(&json.to_string()))
@@ -532,10 +525,7 @@ impl Mylar {
         );
         let (status, body) = self.send(self.web(self.http.get(url))?, what).await?;
         if status == 401 {
-            bail!(
-                "mylar /getConfig: 401 — the web UI uses basic auth; set the endpoint's \
-                 web_username/web_password"
-            );
+            return Err(basic_auth_required(what));
         }
         let body = self.success(what, status, body)?;
         match body {
@@ -553,11 +543,7 @@ impl Mylar {
                 }
                 Ok(ConfigIni(ini))
             }
-            ResponseBody::Text { .. } => bail!(
-                "mylar /getConfig returned HTML (the forms login page): the web UI uses \
-                 forms login (authentication=2), which needs a cookie session the toolkit \
-                 HTTP client cannot establish"
-            ),
+            ResponseBody::Text { .. } => Err(forms_login(what)),
         }
     }
 
@@ -566,19 +552,12 @@ impl Mylar {
         let url = format!("{}/blockProviders", self.base);
         let (status, body) = self.send(self.web(self.http.get(url))?, what).await?;
         if status == 401 {
-            bail!(
-                "mylar /blockProviders: 401 — the web UI uses basic auth; set the endpoint's \
-                 web_username/web_password"
-            );
+            return Err(basic_auth_required(what));
         }
         match self.success(what, status, body)? {
             ResponseBody::Json { json } => serde_json::from_value(json)
                 .map_err(|e| anyhow!("decode mylar /blockProviders: {e}")),
-            ResponseBody::Text { .. } => bail!(
-                "mylar /blockProviders returned HTML (the forms login page): the web UI uses \
-                 forms login (authentication=2), which needs a cookie session the toolkit \
-                 HTTP client cannot establish"
-            ),
+            ResponseBody::Text { .. } => Err(forms_login(what)),
         }
     }
 
@@ -599,10 +578,7 @@ impl Mylar {
         );
         let (status, body) = self.send(self.web(self.http.get(url))?, what).await?;
         if status == 401 {
-            bail!(
-                "mylar /getLog: 401 — the web UI uses basic auth; set the endpoint's \
-                 web_username/web_password"
-            );
+            return Err(basic_auth_required(what));
         }
         match self.success(what, status, body)? {
             ResponseBody::Json { json } => {
@@ -617,11 +593,7 @@ impl Mylar {
                         .collect(),
                 })
             }
-            ResponseBody::Text { .. } => bail!(
-                "mylar /getLog returned HTML (the forms login page): the web UI uses forms \
-                 login (authentication=2), which needs a cookie session the toolkit HTTP \
-                 client cannot establish"
-            ),
+            ResponseBody::Text { .. } => Err(forms_login(what)),
         }
     }
 
@@ -703,6 +675,19 @@ impl ResponseBody {
             ResponseBody::Text { text } => text.clone(),
         }
     }
+}
+
+fn basic_auth_required(what: &str) -> plugin_toolkit::anyhow::Error {
+    anyhow!(
+        "{what}: 401 — the web UI uses basic auth; set the endpoint's web_username/web_password"
+    )
+}
+
+fn forms_login(what: &str) -> plugin_toolkit::anyhow::Error {
+    anyhow!(
+        "{what} returned HTML (the forms login page): the web UI uses forms login \
+         (authentication=2), which needs a cookie session the toolkit HTTP client cannot establish"
+    )
 }
 
 fn form_encode(pairs: &[(&str, &str)]) -> String {
