@@ -9,4 +9,4 @@ Resolved: mylar3 orca:orca-contract
 ResponseBody: mylar3 orca:orca-utils
 State: mylar3 orca:orca-auth orca:orca-notifications
 StatusArgs: mylar3 orca:orca-config-source orca:orca-storage
-Target: mylar3 orca:orca-deploy-target orca:orca-dispatch orca:orca-plugin-loader orca:orca-system
+Target: mylar3 orca:orca-auth orca:orca-deploy-target orca:orca-dispatch orca:orca-plugin-loader orca:orca-system
