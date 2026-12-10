@@ -1,16 +1,16 @@
 use std::collections::BTreeMap;
 
 use plugin_toolkit::media::{
-    self, reconcile_series, sequence_gaps, AddRequest, Budget, Collection, ExternalId, GapPolicy,
+    reconcile_series, sequence_gaps, AddRequest, Budget, Collection, ExternalId, GapPolicy,
     LibraryEntry, LibraryServer, LibraryState, MediaCapability, MediaError, MediaIdentity,
-    MediaMutation, MediaType, Metadata, QualityPolicy, ReleaseRef, RequestState, RequestStatus,
-    Requester, Scope, SearchHit, SeqNumber, SeriesSize, SkipReason, SparsePolicy,
+    MediaMutation, MediaType, Metadata, NumberRange, QualityPolicy, ReleaseRef, RequestState,
+    RequestStatus, Requester, Scope, SearchHit, SeqNumber, SeriesSize, SkipReason, SparsePolicy,
 };
 use plugin_toolkit::prelude::*;
 use plugin_toolkit::reactor;
 
 use crate::api::{IssueState, Mylar, Series};
-use crate::issues::{self, Include, IGNORED, SNATCHED};
+use crate::issues::{self, IssueInclude, IGNORED, SNATCHED};
 
 const READ_CONCURRENCY: usize = 4;
 const MAX_GAP_RANGES: usize = 50;
@@ -19,7 +19,7 @@ const NO_NUMBER: &str = "Mylar returned this annual without a number, which its 
 
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StatusCount {
+pub struct IssueStatusCount {
     pub status: String,
     pub count: usize,
 }
@@ -30,13 +30,6 @@ pub struct MissingIssue {
     pub issue_id: Option<String>,
     pub issue_number: Option<String>,
     pub status: String,
-}
-
-#[orca_struct]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NumberRange {
-    pub from: i64,
-    pub to: i64,
 }
 
 #[orca_struct]
@@ -57,7 +50,7 @@ pub struct Gaps {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AnnualAudit {
     pub total_annuals: usize,
-    pub by_status: Vec<StatusCount>,
+    pub by_status: Vec<IssueStatusCount>,
     /// Annuals not Downloaded, Archived, Snatched or Ignored.
     pub missing: Vec<MissingIssue>,
     pub in_flight: Vec<MissingIssue>,
@@ -68,11 +61,11 @@ pub struct AnnualAudit {
 
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SeriesAudit {
+pub struct ComicSeriesAudit {
     pub comic_id: String,
     pub series: Option<String>,
     pub total_issues: usize,
-    pub by_status: Vec<StatusCount>,
+    pub by_status: Vec<IssueStatusCount>,
     /// Issues not Downloaded, Archived, Snatched or Ignored.
     pub missing: Vec<MissingIssue>,
     /// Snatched issues still downloading or awaiting post-processing.
@@ -116,8 +109,8 @@ pub struct AuditReport {
     /// Series whose numbering is too sparse to list gaps.
     pub renumbered_or_sparse: usize,
     /// Regular issues only; each series' `annuals.by_status` counts its annuals.
-    pub by_status: Vec<StatusCount>,
-    pub series: Vec<SeriesAudit>,
+    pub by_status: Vec<IssueStatusCount>,
+    pub series: Vec<ComicSeriesAudit>,
     /// Series whose issues could not be read.
     pub errors: Vec<SeriesError>,
 }
@@ -238,7 +231,7 @@ fn status_of(i: &IssueState) -> String {
         .to_string()
 }
 
-fn wantable(i: &IssueState, include: Include) -> bool {
+fn wantable(i: &IssueState, include: IssueInclude) -> bool {
     issues::wantable(i.status.as_deref(), include)
 }
 
@@ -258,24 +251,17 @@ fn with_status(issues: &[IssueState], status: &str) -> Vec<MissingIssue> {
         .collect()
 }
 
-fn counts<'a>(statuses: impl Iterator<Item = &'a str>) -> Vec<StatusCount> {
+fn counts<'a>(statuses: impl Iterator<Item = &'a str>) -> Vec<IssueStatusCount> {
     let mut by: BTreeMap<&str, usize> = BTreeMap::new();
     for s in statuses {
         *by.entry(s).or_default() += 1;
     }
     by.into_iter()
-        .map(|(status, count)| StatusCount {
+        .map(|(status, count)| IssueStatusCount {
             status: status.to_string(),
             count,
         })
         .collect()
-}
-
-fn range(r: media::NumberRange) -> NumberRange {
-    NumberRange {
-        from: r.from,
-        to: r.to,
-    }
 }
 
 pub fn gaps(issues: &[IssueState], total_issues: Option<usize>) -> Gaps {
@@ -295,10 +281,10 @@ pub fn gaps(issues: &[IssueState], total_issues: Option<usize>) -> Gaps {
     };
     let g = sequence_gaps(&numbers, size, &policy);
     Gaps {
-        ranges: g.missing.into_iter().map(range).collect(),
+        ranges: g.missing,
         missing: g.missing_count,
         truncated: g.truncated,
-        renumbered_or_sparse: g.renumbered_or_sparse.map(range),
+        renumbered_or_sparse: g.renumbered_or_sparse,
         outliers: g.outliers,
     }
 }
@@ -306,12 +292,12 @@ pub fn gaps(issues: &[IssueState], total_issues: Option<usize>) -> Gaps {
 fn missing_of(issues: &[IssueState]) -> Vec<MissingIssue> {
     issues
         .iter()
-        .filter(|i| wantable(i, Include::default()))
+        .filter(|i| wantable(i, IssueInclude::default()))
         .map(row)
         .collect()
 }
 
-fn status_counts(issues: &[IssueState]) -> Vec<StatusCount> {
+fn status_counts(issues: &[IssueState]) -> Vec<IssueStatusCount> {
     let statuses: Vec<String> = issues.iter().map(status_of).collect();
     counts(statuses.iter().map(String::as_str))
 }
@@ -334,11 +320,11 @@ pub fn audit_series(
     total_issues: Option<usize>,
     issues: &[IssueState],
     annuals: &[IssueState],
-) -> SeriesAudit {
+) -> ComicSeriesAudit {
     let missing = missing_of(issues);
     let gaps = gaps(issues, total_issues);
     let annuals = audit_annuals(annuals);
-    SeriesAudit {
+    ComicSeriesAudit {
         comic_id: comic_id.to_string(),
         series,
         total_issues: issues.len(),
@@ -367,7 +353,7 @@ pub async fn audit_index(
     series: Option<&str>,
 ) -> Result<AuditReport> {
     let read = read_index(m, index, series).await?;
-    let audits: Vec<SeriesAudit> = read
+    let audits: Vec<ComicSeriesAudit> = read
         .comics
         .iter()
         .map(|c| {
@@ -378,7 +364,11 @@ pub async fn audit_index(
     Ok(build_audit(name, audits, read.errors))
 }
 
-pub fn build_audit(name: &str, series: Vec<SeriesAudit>, errors: Vec<SeriesError>) -> AuditReport {
+pub fn build_audit(
+    name: &str,
+    series: Vec<ComicSeriesAudit>,
+    errors: Vec<SeriesError>,
+) -> AuditReport {
     let mut by: BTreeMap<String, usize> = BTreeMap::new();
     for c in series.iter().flat_map(|s| &s.by_status) {
         *by.entry(c.status.clone()).or_default() += c.count;
@@ -402,7 +392,7 @@ pub fn build_audit(name: &str, series: Vec<SeriesAudit>, errors: Vec<SeriesError
             .count(),
         by_status: by
             .into_iter()
-            .map(|(status, count)| StatusCount { status, count })
+            .map(|(status, count)| IssueStatusCount { status, count })
             .collect(),
         series,
         errors,
@@ -435,7 +425,7 @@ pub fn pick(
     issues: &[IssueState],
     from: Option<f64>,
     to: Option<f64>,
-    include: Include,
+    include: IssueInclude,
 ) -> impl Iterator<Item = &IssueState> {
     issues
         .iter()
@@ -455,7 +445,7 @@ pub fn unranged(
     issues: &[IssueState],
     from: Option<f64>,
     to: Option<f64>,
-    include: Include,
+    include: IssueInclude,
 ) -> impl Iterator<Item = &IssueState> {
     let ranged = from.is_some() || to.is_some();
     issues
@@ -604,7 +594,7 @@ impl LibraryServer for Queue<'_> {
 }
 
 fn owned(issues: &[IssueState]) -> impl Iterator<Item = LibraryEntry> + '_ {
-    let all = Include {
+    let all = IssueInclude {
         snatched: true,
         ignored: true,
     };
@@ -642,7 +632,7 @@ pub async fn want(
     all: bool,
     from: Option<&str>,
     to: Option<&str>,
-    include: Include,
+    include: IssueInclude,
     budget: &mut Budget,
     execute: bool,
 ) -> Result<WantReport> {
@@ -745,9 +735,9 @@ mod tests {
     use std::time::Duration;
 
     fn paced(limit: usize, pace: Duration) -> Budget {
-        let policy = media::SearchPolicy {
+        let policy = plugin_toolkit::media::SearchPolicy {
             request_pace_ms: pace.as_millis() as u64,
-            ..media::SearchPolicy::default()
+            ..plugin_toolkit::media::SearchPolicy::default()
         };
         Budget::new(limit, &policy).unwrap()
     }
@@ -986,7 +976,7 @@ mod tests {
                 false,
                 None,
                 None,
-                Include::default(),
+                IssueInclude::default(),
                 &mut budget(100),
                 true,
             )
@@ -1020,7 +1010,7 @@ mod tests {
                 false,
                 None,
                 None,
-                Include::default(),
+                IssueInclude::default(),
                 &mut paced(100, pace),
                 true,
             )
@@ -1039,21 +1029,21 @@ mod tests {
             queue_ok(&server).await;
             for (include, extra) in [
                 (
-                    Include {
+                    IssueInclude {
                         snatched: true,
                         ignored: false,
                     },
                     vec!["6"],
                 ),
                 (
-                    Include {
+                    IssueInclude {
                         snatched: false,
                         ignored: true,
                     },
                     vec!["7"],
                 ),
                 (
-                    Include {
+                    IssueInclude {
                         snatched: true,
                         ignored: true,
                     },
@@ -1098,7 +1088,7 @@ mod tests {
                 true,
                 Some("3"),
                 Some("10"),
-                Include::default(),
+                IssueInclude::default(),
                 &mut budget(100),
                 false,
             )
@@ -1134,18 +1124,21 @@ mod tests {
             issue("f", "1.MU", "Downloaded"),
         ];
         let ids = |from, to| -> Vec<&str> {
-            pick(&issues, from, to, Include::default())
+            pick(&issues, from, to, IssueInclude::default())
                 .map(|i| i.id.as_deref().unwrap())
                 .collect()
         };
         assert_eq!(ids(Some(0.0), Some(1.0)), ["a", "b", "c"]);
         assert_eq!(ids(Some(605.0), Some(606.0)), ["d"]);
         assert_eq!(ids(Some(0.0), None), ["a", "b", "c", "d"]);
-        let un: Vec<_> = unranged(&issues, Some(0.0), None, Include::default())
+        let un: Vec<_> = unranged(&issues, Some(0.0), None, IssueInclude::default())
             .map(|i| i.number.as_deref().unwrap())
             .collect();
         assert_eq!(un, ["AU"]);
-        assert_eq!(unranged(&issues, None, None, Include::default()).count(), 0);
+        assert_eq!(
+            unranged(&issues, None, None, IssueInclude::default()).count(),
+            0
+        );
     }
 
     #[test]
@@ -1166,7 +1159,7 @@ mod tests {
                 false,
                 None,
                 None,
-                Include::default(),
+                IssueInclude::default(),
                 &mut budget(100),
                 true,
             )
@@ -1193,7 +1186,7 @@ mod tests {
                     all,
                     None,
                     None,
-                    Include::default(),
+                    IssueInclude::default(),
                     &mut budget(100),
                     false,
                 )
@@ -1209,7 +1202,7 @@ mod tests {
                 true,
                 Some("x"),
                 None,
-                Include::default(),
+                IssueInclude::default(),
                 &mut budget(100),
                 false,
             )
@@ -1233,7 +1226,7 @@ mod tests {
                 false,
                 None,
                 None,
-                Include::default(),
+                IssueInclude::default(),
                 &mut budget(1),
                 true,
             )
@@ -1257,7 +1250,7 @@ mod tests {
                 false,
                 None,
                 None,
-                Include::default(),
+                IssueInclude::default(),
                 &mut budget(1),
                 false,
             )
@@ -1308,7 +1301,7 @@ mod tests {
                     false,
                     None,
                     None,
-                    Include::default(),
+                    IssueInclude::default(),
                     &mut budget(1),
                     execute,
                 )
@@ -1448,7 +1441,7 @@ mod tests {
                 false,
                 None,
                 None,
-                Include::default(),
+                IssueInclude::default(),
                 &mut budget(100),
                 true,
             )
@@ -1489,7 +1482,7 @@ mod tests {
                 false,
                 None,
                 None,
-                Include {
+                IssueInclude {
                     snatched: true,
                     ignored: false,
                 },
@@ -1513,7 +1506,7 @@ mod tests {
                 false,
                 Some("1"),
                 None,
-                Include::default(),
+                IssueInclude::default(),
                 &mut budget(100),
                 false,
             )
@@ -1538,7 +1531,7 @@ mod tests {
                         false,
                         from,
                         None,
-                        Include::default(),
+                        IssueInclude::default(),
                         &mut budget(100),
                         execute,
                     )

@@ -1,21 +1,12 @@
-AuditSummary: mylar3 orca:orca-media
-Budget: mylar3 orca:orca-media
 Candidate: mylar3 orca:orca-system
 ConfigureArgs: mylar3 orca:orca-service
 Entry: mylar3 orca:orca-deploy-target orca:orca-plugin-toolkit orca:orca-utils
-Include: mylar3 orca:orca-media
 Inputs: mylar3 orca:orca-system
 LogsArgs: mylar3 orca:orca-system
-NumberRange: mylar3 orca:orca-media
 Page: mylar3 orca:orca-contract orca:orca-db
-Poll: mylar3 orca:orca-media
-Protocol: mylar3 orca:orca-acquisition
 Request: mylar3 orca:orca-plugin-toolkit orca:orca-utils orca:orca-wol
 Resolved: mylar3 orca:orca-contract
-ResolvedDownloadClient: mylar3 orca:orca-acquisition
 ResponseBody: mylar3 orca:orca-utils
-SeriesAudit: mylar3 orca:orca-media
 State: mylar3 orca:orca-auth orca:orca-notifications
 StatusArgs: mylar3 orca:orca-config-source orca:orca-storage
-StatusCount: mylar3 orca:orca-media
 Target: mylar3 orca:orca-deploy-target orca:orca-dispatch orca:orca-plugin-loader orca:orca-system

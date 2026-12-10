@@ -137,7 +137,7 @@ pub struct StatusReport {
     pub blocked_providers: Vec<ProviderBlock>,
     pub blocked_providers_error: Option<String>,
     /// Series audit totals; only present when `deep` was requested.
-    pub audit: Option<AuditSummary>,
+    pub audit: Option<ComicAuditSummary>,
     /// Why the settings table could not be read.
     pub config_error: Option<String>,
     /// Settings that could not be read (absent from `config.ini` or table unreadable).
@@ -152,7 +152,7 @@ pub struct StatusReport {
 
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AuditSummary {
+pub struct ComicAuditSummary {
     /// Series with an issue `series.want` can queue.
     pub wantable_series: usize,
     pub wantable_issues: usize,
@@ -358,8 +358,12 @@ fn parse_mylar_resume(s: &str) -> Option<Timestamp> {
     Timestamp::parse_rfc3339(&format!("{date}T{hour:02}:{m:02}:{sec:02}Z")).ok()
 }
 
-fn summarize(a: &AuditReport, findings: &mut Vec<String>, notes: &mut Vec<String>) -> AuditSummary {
-    let summary = AuditSummary {
+fn summarize(
+    a: &AuditReport,
+    findings: &mut Vec<String>,
+    notes: &mut Vec<String>,
+) -> ComicAuditSummary {
+    let summary = ComicAuditSummary {
         wantable_series: a.series.iter().filter(|s| !s.missing.is_empty()).count(),
         wantable_issues: a.missing_issues,
         unqueueable_issues: a.no_id_issues,
