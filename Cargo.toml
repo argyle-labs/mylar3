@@ -24,6 +24,9 @@ url = "2"
 [dev-dependencies]
 tokio    = { version = "1", features = ["macros", "rt-multi-thread", "time", "test-util"] }
 
+[lints.clippy]
+let_underscore_must_use = "deny"
+
 [profile.release]
 lto = "fat"
 codegen-units = 1
