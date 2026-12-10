@@ -41,7 +41,6 @@ pub enum GrabClass {
     SabPending,
     SabMissing,
     NameMismatch,
-    /// Not handled by SABnzbd: torrent or DDL.
     NotSab,
 }
 
@@ -598,8 +597,6 @@ fn slot_name(s: &HistorySlot) -> &str {
         .unwrap_or_default()
 }
 
-/// Mylar records torznab grabs as `<name> (torznab)`, its built-in torrent providers by bare
-/// name and DDL as `DDL(GetComics)` / `DDL(External)` (bare `DDL` on old rows); pack grabs found via RSS keep a trailing ` [RSS]`.
 fn not_sab_grab(provider: Option<&str>) -> bool {
     provider.is_some_and(|p| {
         let p = p.trim();
