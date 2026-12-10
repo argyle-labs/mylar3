@@ -33,6 +33,19 @@ pub struct SabEntry {
 }
 
 #[orca_struct]
+#[orca(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrabClass {
+    SabCompleted,
+    SabFailed,
+    SabPending,
+    SabMissing,
+    NameMismatch,
+    /// Not handled by SABnzbd: torrent or DDL.
+    NotSab,
+}
+
+#[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReconciledSnatch {
     pub issue_id: String,
@@ -46,8 +59,7 @@ pub struct ReconciledSnatch {
     pub nzo_id: Option<String>,
     /// Snatched rows Mylar holds for this issue.
     pub grabs: usize,
-    /// `sab_completed`, `sab_failed`, `sab_pending`, `sab_missing` or `name_mismatch`.
-    pub class: String,
+    pub class: GrabClass,
     /// `nzo_id` or `name`.
     pub matched_by: Option<String>,
     /// Matching SAB queue job, else newest matching history entry.
@@ -69,6 +81,7 @@ pub struct ReconcileSummary {
     pub sab_pending: usize,
     pub sab_missing: usize,
     pub name_mismatch: usize,
+    pub not_sab: usize,
 }
 
 #[orca_struct]
@@ -186,7 +199,7 @@ pub struct ResolvedGrab {
     pub issue_id: String,
     pub comic: String,
     pub issue: String,
-    pub class: String,
+    pub class: GrabClass,
     /// `fail` (release goes on Mylar's failed list), `post_process` (SAB finished it; run `mylar3.backlog.process` on its folder), `review` (SAB has no record but the grab is not provably dead) or `none`.
     pub action: String,
     /// SAB's storage path for a completed download.
@@ -246,13 +259,13 @@ pub fn actions(rows: &[ReconciledSnatch], missing: Option<&Missing>) -> Vec<Reso
     rows.iter()
         .map(|r| {
             let mut reason = None;
-            let action = match (r.class.as_str(), missing) {
-                ("sab_failed" | "sab_completed", _) if r.review.is_some() => {
+            let action = match (r.class, missing) {
+                (GrabClass::SabFailed | GrabClass::SabCompleted, _) if r.review.is_some() => {
                     reason = r.review.clone();
                     "review"
                 }
-                ("sab_failed", _) => "fail",
-                ("sab_missing", Some(m)) => {
+                (GrabClass::SabFailed, _) => "fail",
+                (GrabClass::SabMissing, Some(m)) => {
                     reason = missing_reason(r, m);
                     if reason.is_some() {
                         "review"
@@ -260,14 +273,14 @@ pub fn actions(rows: &[ReconciledSnatch], missing: Option<&Missing>) -> Vec<Reso
                         "fail"
                     }
                 }
-                ("sab_completed", _) => "post_process",
+                (GrabClass::SabCompleted, _) => "post_process",
                 _ => "none",
             };
             ResolvedGrab {
                 issue_id: r.issue_id.clone(),
                 comic: r.comic.clone(),
                 issue: r.issue.clone(),
-                class: r.class.clone(),
+                class: r.class,
                 action: action.to_string(),
                 storage: r.sab.as_ref().and_then(|s| s.storage.clone()),
                 reason,
@@ -345,7 +358,7 @@ async fn still_snatched(
 ) -> Missing {
     let comics: BTreeSet<&str> = rows
         .iter()
-        .filter(|r| r.class == "sab_missing")
+        .filter(|r| r.class == GrabClass::SabMissing)
         .filter_map(|r| r.comic_id.as_deref())
         .collect();
     let mut unread: Vec<&str> = comics
@@ -530,12 +543,13 @@ pub fn classify_all(
                 category,
             );
             summary.total += 1;
-            match row.class.as_str() {
-                "sab_completed" => summary.sab_completed += 1,
-                "sab_failed" => summary.sab_failed += 1,
-                "sab_pending" => summary.sab_pending += 1,
-                "name_mismatch" => summary.name_mismatch += 1,
-                _ => summary.sab_missing += 1,
+            match row.class {
+                GrabClass::SabCompleted => summary.sab_completed += 1,
+                GrabClass::SabFailed => summary.sab_failed += 1,
+                GrabClass::SabPending => summary.sab_pending += 1,
+                GrabClass::NameMismatch => summary.name_mismatch += 1,
+                GrabClass::NotSab => summary.not_sab += 1,
+                GrabClass::SabMissing => summary.sab_missing += 1,
             }
             row
         })
@@ -584,6 +598,19 @@ fn slot_name(s: &HistorySlot) -> &str {
         .unwrap_or_default()
 }
 
+/// Mylar records torznab grabs as `<name> (torznab)`, its built-in torrent providers by bare
+/// name and DDL as `DDL(GetComics)` / `DDL(External)` (bare `DDL` on old rows); pack grabs found via RSS keep a trailing ` [RSS]`.
+fn not_sab_grab(provider: Option<&str>) -> bool {
+    provider.is_some_and(|p| {
+        let p = p.trim();
+        let p = p.strip_suffix("[RSS]").unwrap_or(p).trim_end();
+        p.ends_with("(torznab)")
+            || p == "DDL"
+            || p.starts_with("DDL(")
+            || matches!(p, "32P" | "WWT" | "DEM")
+    })
+}
+
 fn classify(s: &Snatch, grabs: usize, index: &SlotIndex, category: &str) -> ReconciledSnatch {
     let nzo_id = s
         .hash
@@ -591,6 +618,24 @@ fn classify(s: &Snatch, grabs: usize, index: &SlotIndex, category: &str) -> Reco
         .filter(|h| !h.trim().is_empty() && h != "None");
     let comic = s.comic_name.clone().unwrap_or_default();
     let issue = s.issue_number.clone().unwrap_or_default();
+    if not_sab_grab(s.provider.as_deref()) {
+        return ReconciledSnatch {
+            issue_id: s.issue_id.clone().unwrap_or_default(),
+            comic_id: s.comic_id.clone(),
+            comic,
+            issue,
+            snatched_at: s.date_added.clone().unwrap_or_default(),
+            provider: s.provider.clone(),
+            nzo_id,
+            grabs,
+            class: GrabClass::NotSab,
+            matched_by: None,
+            sab: None,
+            sab_matches: 0,
+            candidates: Vec::new(),
+            review: None,
+        };
+    }
     let comic_tokens = series_tokens(&comic);
     let by_id: Vec<&HistorySlot> = nzo_id
         .as_deref()
@@ -637,11 +682,11 @@ fn classify(s: &Snatch, grabs: usize, index: &SlotIndex, category: &str) -> Reco
         .max_by_key(|slot| (slot.completed.is_none(), slot.completed))
         .copied();
     let class = match newest.map(|slot| slot.status.as_deref().unwrap_or_default()) {
-        Some("Completed") => "sab_completed",
-        Some("Failed") => "sab_failed",
-        Some(_) => "sab_pending",
-        None if series.is_empty() => "sab_missing",
-        None => "name_mismatch",
+        Some("Completed") => GrabClass::SabCompleted,
+        Some("Failed") => GrabClass::SabFailed,
+        Some(_) => GrabClass::SabPending,
+        None if series.is_empty() => GrabClass::SabMissing,
+        None => GrabClass::NameMismatch,
     };
     let mut candidates: Vec<&HistorySlot> = if newest.is_none() {
         series.iter().map(|(_, slot)| *slot).collect()
@@ -658,7 +703,7 @@ fn classify(s: &Snatch, grabs: usize, index: &SlotIndex, category: &str) -> Reco
         provider: s.provider.clone(),
         nzo_id,
         grabs,
-        class: class.to_string(),
+        class,
         matched_by,
         sab: newest.map(|slot| SabEntry {
             nzo_id: slot.nzo_id.clone(),
@@ -836,7 +881,7 @@ mod tests {
             now(),
             Page::default(),
         );
-        assert_eq!(r.rows[0].class, "sab_pending");
+        assert_eq!(r.rows[0].class, GrabClass::SabPending);
         assert_eq!(r.sab_queue_entries, 1);
         assert_eq!(actions(&r.rows, Some(&guard()))[0].action, "none");
     }
@@ -1091,13 +1136,13 @@ mod tests {
             Page::default(),
         );
         let by_id = |id: &str| r.rows.iter().find(|r| r.issue_id == id).unwrap();
-        assert_eq!(by_id("1").class, "sab_completed");
+        assert_eq!(by_id("1").class, GrabClass::SabCompleted);
         assert_eq!(
             by_id("1").sab.as_ref().unwrap().storage.as_deref(),
             Some("/downloads/completed/comics/Saga 001 (2012) (Digital)")
         );
         let two = by_id("2");
-        assert_eq!(two.class, "sab_failed");
+        assert_eq!(two.class, GrabClass::SabFailed);
         assert_eq!((two.grabs, two.sab_matches), (2, 2));
         assert_eq!(two.sab.as_ref().unwrap().nzo_id.as_deref(), Some("c"));
         assert_eq!(
@@ -1105,12 +1150,12 @@ mod tests {
             Some("Download failed")
         );
         assert_eq!(by_id("3").matched_by.as_deref(), Some("nzo_id"));
-        assert_eq!(by_id("3").class, "sab_completed");
+        assert_eq!(by_id("3").class, GrabClass::SabCompleted);
         let four = by_id("4");
-        assert_eq!(four.class, "name_mismatch");
+        assert_eq!(four.class, GrabClass::NameMismatch);
         assert_eq!(four.candidates[0], "Saga 005");
-        assert_eq!(by_id("5").class, "sab_missing");
-        assert_eq!(by_id("6").class, "sab_pending");
+        assert_eq!(by_id("5").class, GrabClass::SabMissing);
+        assert_eq!(by_id("6").class, GrabClass::SabPending);
         assert_eq!(
             r.summary,
             ReconcileSummary {
@@ -1120,8 +1165,59 @@ mod tests {
                 sab_pending: 1,
                 sab_missing: 1,
                 name_mismatch: 1,
+                not_sab: 0,
             }
         );
+    }
+
+    #[test]
+    fn torrent_and_ddl_grabs_are_not_sab() {
+        let at = old();
+        let torrent = |id: &str, issue: &str, provider: &str| Snatch {
+            provider: Some(provider.into()),
+            ..snatch(id, "Saga", issue, &at, Some("ABCDEF0123"))
+        };
+        let history = vec![
+            torrent("1", "1", "The Pirate Bay (torznab)"),
+            torrent("2", "2", "DEM"),
+            snatch("3", "Saga", "3", &at, None),
+            torrent("4", "4", "Prowlarr (torznab) [RSS]"),
+            torrent("5", "5", "DEM [RSS]"),
+            torrent("6", "6", "DDL(GetComics)"),
+            torrent("7", "7", "DDL(External)"),
+            torrent("8", "8", "NZBgeek (newznab) [RSS]"),
+            torrent("9", "9", "DDLnzb (newznab)"),
+        ];
+        let slots = vec![slot("a", "Saga 001 (2012) (Digital)", "Completed", 10)];
+        let r = build(
+            "m",
+            "http://sab",
+            "comics",
+            &history,
+            &[],
+            &slots,
+            24,
+            now(),
+            Page::default(),
+        );
+        let by_id = |id: &str| r.rows.iter().find(|r| r.issue_id == id).unwrap();
+        for id in ["1", "2", "4", "5", "6", "7"] {
+            let row = by_id(id);
+            assert_eq!(row.class, GrabClass::NotSab);
+            assert!(row.sab.is_none() && row.matched_by.is_none() && row.candidates.is_empty());
+        }
+        assert_eq!(by_id("3").class, GrabClass::NameMismatch);
+        assert_eq!(by_id("8").class, GrabClass::NameMismatch);
+        assert_eq!(by_id("9").class, GrabClass::NameMismatch);
+        assert_eq!(r.summary.not_sab, 6);
+        assert_eq!(
+            serde_json::to_value(GrabClass::NotSab).unwrap(),
+            serde_json::json!("not_sab")
+        );
+        assert!(actions(&r.rows, Some(&guard()))
+            .iter()
+            .filter(|g| g.class == GrabClass::NotSab)
+            .all(|g| g.action == "none"));
     }
 
     #[test]
@@ -1220,9 +1316,9 @@ mod tests {
             Page::default(),
         );
         let row = |id: &str| r.rows.iter().find(|r| r.issue_id == id).unwrap();
-        assert_eq!(row("1").class, "name_mismatch");
+        assert_eq!(row("1").class, GrabClass::NameMismatch);
         assert!(row("1").matched_by.is_none());
-        assert_eq!(row("2").class, "sab_failed");
+        assert_eq!(row("2").class, GrabClass::SabFailed);
         let rows = actions(&r.rows, Some(&guard()));
         let batman = rows.iter().find(|r| r.issue_id == "1").unwrap();
         assert_eq!(batman.action, "none");
@@ -1244,7 +1340,7 @@ mod tests {
             now(),
             Page::default(),
         );
-        assert_eq!(r.rows[0].class, "sab_failed");
+        assert_eq!(r.rows[0].class, GrabClass::SabFailed);
         let rows = actions(&r.rows, Some(&guard()));
         assert_eq!(rows[0].action, "review");
         assert_eq!(
@@ -1272,7 +1368,7 @@ mod tests {
             now(),
             Page::default(),
         );
-        assert_eq!(r.rows[0].class, "sab_failed");
+        assert_eq!(r.rows[0].class, GrabClass::SabFailed);
         assert!(r.rows[0].review.is_none());
         assert_eq!(actions(&r.rows, Some(&guard()))[0].action, "fail");
     }
@@ -1314,7 +1410,7 @@ mod tests {
             now(),
             Page::default(),
         );
-        assert_ne!(r.rows[0].class, "sab_missing");
+        assert_ne!(r.rows[0].class, GrabClass::SabMissing);
         assert_eq!(r.summary.sab_missing, 0);
         assert_ne!(actions(&r.rows, Some(&guard()))[0].action, "fail");
     }
