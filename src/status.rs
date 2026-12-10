@@ -119,7 +119,6 @@ pub struct TorrentCheck {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderBlock {
     pub provider: String,
-    /// When Mylar searches the provider again: RFC 3339 UTC, or Mylar's text if it did not parse.
     pub resume: String,
     pub reason: Option<String>,
 }
@@ -135,9 +134,7 @@ pub struct StatusReport {
     pub stuck_snatched: StuckSnatched,
     pub search: SearchCheck,
     pub torrents: TorrentCheck,
-    /// Providers Mylar has stopped searching until their resume time; reported as notes.
     pub blocked_providers: Vec<ProviderBlock>,
-    /// Why the provider blocklist could not be read; does not affect `healthy`.
     pub blocked_providers_error: Option<String>,
     /// Series audit totals; only present when `deep` was requested.
     pub audit: Option<AuditSummary>,
@@ -290,7 +287,6 @@ pub fn build(
     let audit = audit.map(|a| summarize(a, &mut findings, &mut notes));
     let (blocked_providers, blocked_providers_error) = match blocks {
         Ok(blocks) => (active_blocks(blocks, now), None),
-        // The same web UI auth failure already shows as `config_error`.
         Err(e) if config_error.is_some() && e.downcast_ref::<WebUiError>().is_some() => {
             (Vec::new(), None)
         }
@@ -325,7 +321,6 @@ pub fn build(
     }
 }
 
-/// Mylar only purges a block when it next searches that provider, so expired entries linger.
 fn active_blocks(blocks: Vec<BlockedProvider>, now: Timestamp) -> Vec<ProviderBlock> {
     blocks
         .into_iter()
@@ -344,7 +339,6 @@ fn active_blocks(blocks: Vec<BlockedProvider>, now: Timestamp) -> Vec<ProviderBl
         .collect()
 }
 
-/// Parses Mylar's `%Y-%m-%d %-I:%M:%S %p` UTC resume time.
 fn parse_mylar_resume(s: &str) -> Option<Timestamp> {
     let mut parts = s.split_whitespace();
     let (date, time, meridiem) = (parts.next()?, parts.next()?, parts.next()?);
