@@ -81,7 +81,7 @@ orca service.configure mylar3   # refuses; settings go through mylar3.configure
 plus detect + remediate tools against a registered endpoint (`mylar3.create`):
 
 ```sh
-orca mylar3.status --name comics                      # findings: retention, post-processing, stuck grabs, torrents
+orca mylar3.status --name comics                      # findings: retention, post-processing, stuck grabs, torrents, blocked providers
 orca mylar3.configure --name comics --dry-run         # previews the settings drift it would fix
 orca mylar3.configure --name comics --usenet-retention 6000
 orca mylar3.snatched.reconcile --name comics
@@ -113,6 +113,9 @@ issue, and turns `failed_download_handling` on unless
 web UI's `/getConfig`, so when the web UI uses basic auth the endpoint needs
 `web_username`/`web_password`, and forms login is not supported: `configure` and
 `backlog.process` refuse, and `status` reports the settings as unknown.
+`status` also reads the provider blocklist from the web UI's `/blockProviders`
+(a Mylar without that route reports none) and reports a failed read as
+`blocked_providers_error`.
 
 ## Layout
 

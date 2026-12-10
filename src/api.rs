@@ -61,6 +61,17 @@ pub struct Wanted {
     pub annuals: Vec<WantedIssue>,
 }
 
+/// One entry of Mylar's in-memory provider blocklist, from the web UI's `/blockProviders`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(crate = "plugin_toolkit::serde")]
+pub struct BlockedProvider {
+    pub provider: String,
+    /// UTC, as Mylar formats it, e.g. `2026-12-08 3:04:05 PM`.
+    pub resume: String,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(crate = "plugin_toolkit::serde")]
 pub struct Snatch {
@@ -493,18 +504,11 @@ impl Mylar {
         let url = format!("{}{route}?{}", self.base, form_encode(query));
         let (status, body) = self.send(self.web(self.http.get(url))?, &what).await?;
         if status == 401 {
-            bail!(
-                "{what}: 401 — the web UI uses basic auth; set the endpoint's \
-                 web_username/web_password"
-            );
+            return Err(basic_auth_required(&what));
         }
         match self.success(&what, status, body)? {
             ResponseBody::Text { text } if text.trim().is_empty() => Ok(()),
-            ResponseBody::Text { .. } => bail!(
-                "{what} returned HTML (the forms login page): the web UI uses forms login \
-                 (authentication=2), which needs a cookie session the toolkit HTTP client \
-                 cannot establish"
-            ),
+            ResponseBody::Text { .. } => Err(forms_login(&what)),
             ResponseBody::Json { json } => bail!(
                 "{what}: unexpected reply: {}",
                 clip(&self.redact(&json.to_string()))
@@ -521,10 +525,7 @@ impl Mylar {
         );
         let (status, body) = self.send(self.web(self.http.get(url))?, what).await?;
         if status == 401 {
-            bail!(
-                "mylar /getConfig: 401 — the web UI uses basic auth; set the endpoint's \
-                 web_username/web_password"
-            );
+            return Err(basic_auth_required(what));
         }
         let body = self.success(what, status, body)?;
         match body {
@@ -542,11 +543,25 @@ impl Mylar {
                 }
                 Ok(ConfigIni(ini))
             }
-            ResponseBody::Text { .. } => bail!(
-                "mylar /getConfig returned HTML (the forms login page): the web UI uses \
-                 forms login (authentication=2), which needs a cookie session the toolkit \
-                 HTTP client cannot establish"
-            ),
+            ResponseBody::Text { .. } => Err(forms_login(what)),
+        }
+    }
+
+    pub async fn blocked_providers(&self) -> Result<Vec<BlockedProvider>> {
+        let what = "mylar /blockProviders";
+        let url = format!("{}/blockProviders", self.base);
+        let (status, body) = self.send(self.web(self.http.get(url))?, what).await?;
+        if status == 401 {
+            return Err(basic_auth_required(what));
+        }
+        // Mylar builds without the route have no blocklist to report.
+        if status == 404 {
+            return Ok(Vec::new());
+        }
+        match self.success(what, status, body)? {
+            ResponseBody::Json { json } => serde_json::from_value(json)
+                .map_err(|e| anyhow!("decode mylar /blockProviders: {e}")),
+            ResponseBody::Text { .. } => Err(forms_login(what)),
         }
     }
 
@@ -567,10 +582,7 @@ impl Mylar {
         );
         let (status, body) = self.send(self.web(self.http.get(url))?, what).await?;
         if status == 401 {
-            bail!(
-                "mylar /getLog: 401 — the web UI uses basic auth; set the endpoint's \
-                 web_username/web_password"
-            );
+            return Err(basic_auth_required(what));
         }
         match self.success(what, status, body)? {
             ResponseBody::Json { json } => {
@@ -585,11 +597,7 @@ impl Mylar {
                         .collect(),
                 })
             }
-            ResponseBody::Text { .. } => bail!(
-                "mylar /getLog returned HTML (the forms login page): the web UI uses forms \
-                 login (authentication=2), which needs a cookie session the toolkit HTTP \
-                 client cannot establish"
-            ),
+            ResponseBody::Text { .. } => Err(forms_login(what)),
         }
     }
 
@@ -671,6 +679,26 @@ impl ResponseBody {
             ResponseBody::Text { text } => text.clone(),
         }
     }
+}
+
+#[orca_error]
+pub enum WebUiError {
+    #[orca(
+        display = "{0}: 401 — the web UI uses basic auth; set the endpoint's web_username/web_password"
+    )]
+    BasicAuthRequired(String),
+    #[orca(
+        display = "{0} returned HTML (the forms login page): the web UI uses forms login (authentication=2), which needs a cookie session the toolkit HTTP client cannot establish"
+    )]
+    FormsLogin(String),
+}
+
+fn basic_auth_required(what: &str) -> plugin_toolkit::anyhow::Error {
+    WebUiError::BasicAuthRequired(what.to_string()).into()
+}
+
+fn forms_login(what: &str) -> plugin_toolkit::anyhow::Error {
+    WebUiError::FormsLogin(what.to_string()).into()
 }
 
 fn form_encode(pairs: &[(&str, &str)]) -> String {
@@ -880,6 +908,81 @@ mod tests {
             assert_eq!(ini.int("usenet_retention"), Some(3500));
             assert!(ini.has("sab_host"));
             assert_eq!(ini.get("sab_host"), None);
+        })
+    }
+
+    #[test]
+    fn blocked_providers_reads_the_web_blocklist() {
+        crate::mock::run(async {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/blockProviders"))
+                .and(header("authorization", "Basic YWRtaW46cEBzcw=="))
+                .respond_with(ResponseTemplate::new(200).set_body_string(
+                    r#"[{"provider": "Prowlarr (torznab)", "resume": "2026-12-08 3:04:05 PM", "reason": "API Limit reached"}, {"provider": "DEM", "resume": "2026-12-08 4:00:00 PM", "reason": null}]"#,
+                ))
+                .mount(&server)
+                .await;
+            let m = Mylar::new(&server.uri(), "KEY", Some(("admin".into(), "p@ss".into())));
+            let blocks = m.blocked_providers().await.unwrap();
+            assert_eq!(blocks.len(), 2);
+            assert_eq!(blocks[0].provider, "Prowlarr (torznab)");
+            assert_eq!(blocks[0].resume, "2026-12-08 3:04:05 PM");
+            assert_eq!(blocks[0].reason.as_deref(), Some("API Limit reached"));
+            assert_eq!(blocks[1].reason, None);
+        })
+    }
+
+    #[test]
+    fn blocked_providers_missing_route_is_empty() {
+        crate::mock::run(async {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/blockProviders"))
+                .respond_with(ResponseTemplate::new(404).set_body_string("Not Found"))
+                .mount(&server)
+                .await;
+            assert!(client(&server)
+                .blocked_providers()
+                .await
+                .unwrap()
+                .is_empty());
+        })
+    }
+
+    #[test]
+    fn blocked_providers_keeps_server_errors() {
+        crate::mock::run(async {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/blockProviders"))
+                .respond_with(ResponseTemplate::new(500).set_body_string("boom"))
+                .mount(&server)
+                .await;
+            let err = client(&server)
+                .blocked_providers()
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("HTTP 500"), "{err}");
+        })
+    }
+
+    #[test]
+    fn blocked_providers_names_forms_login() {
+        crate::mock::run(async {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/blockProviders"))
+                .respond_with(ResponseTemplate::new(200).set_body_string("<html>login</html>"))
+                .mount(&server)
+                .await;
+            let err = client(&server)
+                .blocked_providers()
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("forms login"), "{err}");
         })
     }
 
