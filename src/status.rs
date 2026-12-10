@@ -4,7 +4,9 @@ use std::time::Duration;
 use plugin_toolkit::prelude::*;
 use plugin_toolkit::time::Timestamp;
 
-use crate::api::{BlockedProvider, ConfigIni, IssueState, Mylar, Snatch, Wanted, WantedIssue};
+use crate::api::{
+    BlockedProvider, ConfigIni, IssueState, Mylar, Snatch, Wanted, WantedIssue, WebUiError,
+};
 use crate::series::AuditReport;
 
 const KEYS: &[&str] = &[
@@ -288,6 +290,10 @@ pub fn build(
     let audit = audit.map(|a| summarize(a, &mut findings, &mut notes));
     let (blocked_providers, blocked_providers_error) = match blocks {
         Ok(blocks) => (active_blocks(blocks, now), None),
+        // The same web UI auth failure already shows as `config_error`.
+        Err(e) if config_error.is_some() && e.downcast_ref::<WebUiError>().is_some() => {
+            (Vec::new(), None)
+        }
         Err(e) => (Vec::new(), Some(e.to_string())),
     };
     for b in &blocked_providers {
@@ -1530,12 +1536,29 @@ mod tests {
     }
 
     #[test]
+    fn blocklist_auth_failure_is_reported_once_via_config_error() {
+        let s = build(
+            "m",
+            0,
+            &Wanted::default(),
+            &[],
+            Err(anyhow!("forms login")),
+            None,
+            24,
+            now(),
+            Err(WebUiError::FormsLogin("mylar /blockProviders".into()).into()),
+        );
+        assert!(s.config_error.is_some());
+        assert_eq!(s.blocked_providers_error, None);
+    }
+
+    #[test]
     fn blocklist_read_error_never_affects_healthy() {
-        let s = with_blocks(Err(anyhow!("mylar /blockProviders: HTTP 404")));
+        let s = with_blocks(Err(anyhow!("mylar /blockProviders: HTTP 500")));
         assert!(s.healthy && s.blocked_providers.is_empty() && s.findings.is_empty());
         assert_eq!(
             s.blocked_providers_error.as_deref(),
-            Some("mylar /blockProviders: HTTP 404")
+            Some("mylar /blockProviders: HTTP 500")
         );
     }
 }

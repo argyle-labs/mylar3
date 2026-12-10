@@ -554,6 +554,10 @@ impl Mylar {
         if status == 401 {
             return Err(basic_auth_required(what));
         }
+        // Mylar builds without the route have no blocklist to report.
+        if status == 404 {
+            return Ok(Vec::new());
+        }
         match self.success(what, status, body)? {
             ResponseBody::Json { json } => serde_json::from_value(json)
                 .map_err(|e| anyhow!("decode mylar /blockProviders: {e}")),
@@ -677,17 +681,24 @@ impl ResponseBody {
     }
 }
 
+#[orca_error]
+pub enum WebUiError {
+    #[orca(
+        display = "{0}: 401 — the web UI uses basic auth; set the endpoint's web_username/web_password"
+    )]
+    BasicAuthRequired(String),
+    #[orca(
+        display = "{0} returned HTML (the forms login page): the web UI uses forms login (authentication=2), which needs a cookie session the toolkit HTTP client cannot establish"
+    )]
+    FormsLogin(String),
+}
+
 fn basic_auth_required(what: &str) -> plugin_toolkit::anyhow::Error {
-    anyhow!(
-        "{what}: 401 — the web UI uses basic auth; set the endpoint's web_username/web_password"
-    )
+    WebUiError::BasicAuthRequired(what.to_string()).into()
 }
 
 fn forms_login(what: &str) -> plugin_toolkit::anyhow::Error {
-    anyhow!(
-        "{what} returned HTML (the forms login page): the web UI uses forms login \
-         (authentication=2), which needs a cookie session the toolkit HTTP client cannot establish"
-    )
+    WebUiError::FormsLogin(what.to_string()).into()
 }
 
 fn form_encode(pairs: &[(&str, &str)]) -> String {
@@ -919,6 +930,41 @@ mod tests {
             assert_eq!(blocks[0].resume, "2026-12-08 3:04:05 PM");
             assert_eq!(blocks[0].reason.as_deref(), Some("API Limit reached"));
             assert_eq!(blocks[1].reason, None);
+        })
+    }
+
+    #[test]
+    fn blocked_providers_missing_route_is_empty() {
+        crate::mock::run(async {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/blockProviders"))
+                .respond_with(ResponseTemplate::new(404).set_body_string("Not Found"))
+                .mount(&server)
+                .await;
+            assert!(client(&server)
+                .blocked_providers()
+                .await
+                .unwrap()
+                .is_empty());
+        })
+    }
+
+    #[test]
+    fn blocked_providers_keeps_server_errors() {
+        crate::mock::run(async {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/blockProviders"))
+                .respond_with(ResponseTemplate::new(500).set_body_string("boom"))
+                .mount(&server)
+                .await;
+            let err = client(&server)
+                .blocked_providers()
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("HTTP 500"), "{err}");
         })
     }
 
