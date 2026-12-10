@@ -2,7 +2,7 @@ use plugin_toolkit::prelude::*;
 use plugin_toolkit::scrub;
 use plugin_toolkit::time::Timestamp;
 
-use crate::acquisition::{self, Protocol, ResolvedDownloadClient};
+use crate::acquisition::{self, ConfiguredDownloadClient, Protocol};
 use crate::api::{ConfigIni, Mylar, Wanted};
 use crate::definitions::CONFIG_KEYS;
 use crate::{secret, status};
@@ -247,7 +247,7 @@ pub fn plan_toggles(ini: &ConfigIni, toggles: &[(&str, bool)]) -> Vec<SettingCha
 
 pub fn plan_torrent(
     ini: &ConfigIni,
-    client: &ResolvedDownloadClient,
+    client: &ConfiguredDownloadClient,
 ) -> Result<(Vec<SettingChange>, Vec<SettingChange>)> {
     if client.provider.map(|p| p.protocol()) != Some(Protocol::Torrent) {
         bail!("torrent client '{}' is not a torrent provider", client.name);
@@ -429,7 +429,7 @@ pub async fn configure(
     name: &str,
     m: &Mylar,
     usenet_retention: Option<u32>,
-    torrent: Option<&ResolvedDownloadClient>,
+    torrent: Option<&ConfiguredDownloadClient>,
     toggles: &[(&str, bool)],
     execute: bool,
 ) -> Result<ConfigureReport> {
@@ -984,8 +984,8 @@ mod tests {
         })
     }
 
-    fn qbit() -> ResolvedDownloadClient {
-        ResolvedDownloadClient {
+    fn qbit() -> ConfiguredDownloadClient {
+        ConfiguredDownloadClient {
             provider: Some(acquisition::ClientProvider::Qbittorrent),
             name: "qbittorrent".into(),
             url: Some("http://10.0.0.16:8080".into()),
@@ -1078,7 +1078,7 @@ mod tests {
 
     fn landed(
         before: &[(String, String)],
-        client: &ResolvedDownloadClient,
+        client: &ConfiguredDownloadClient,
     ) -> Vec<(String, String)> {
         let mut after = before.to_vec();
         for c in plan_torrent(&ini(before), client).unwrap().1 {
@@ -1094,7 +1094,7 @@ mod tests {
     async fn execute_torrent(
         before: Vec<(String, String)>,
         after: Vec<(String, String)>,
-        client: &ResolvedDownloadClient,
+        client: &ConfiguredDownloadClient,
     ) -> (Result<ConfigureReport>, Vec<(String, String)>) {
         let server = server(&[before.clone(), before, after], ok()).await;
         let r = configure("m", &mylar(&server), None, Some(client), &[], true).await;
@@ -1212,7 +1212,7 @@ mod tests {
                 (Rtorrent, "2", "rtorrent_"),
                 (Utorrent, "1", "utorrent_"),
             ] {
-                let client = ResolvedDownloadClient {
+                let client = ConfiguredDownloadClient {
                     provider: Some(provider),
                     name: format!("{provider:?}"),
                     url: Some("http://10.0.0.16:8080".into()),
@@ -1243,7 +1243,7 @@ mod tests {
             let mut before = torrent_base();
             set(&mut before, "qbittorrent_username", "admin");
             set(&mut before, "qbittorrent_password", "KEEP");
-            let client = ResolvedDownloadClient {
+            let client = ConfiguredDownloadClient {
                 username: None,
                 password: None,
                 ..qbit()
@@ -1263,7 +1263,7 @@ mod tests {
 
     #[test]
     fn plan_torrent_refuses_a_usenet_client() {
-        let client = ResolvedDownloadClient {
+        let client = ConfiguredDownloadClient {
             provider: Some(acquisition::ClientProvider::Sabnzbd),
             ..qbit()
         };

@@ -10,11 +10,7 @@ pub fn category_map(media_type: &str) -> Option<&'static str> {
     (media_type == "comics").then_some("comics")
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Protocol {
-    Usenet,
-    Torrent,
-}
+pub use plugin_toolkit::acquisition::Protocol;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClientProvider {
@@ -69,7 +65,7 @@ impl ClientProvider {
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
-pub struct ResolvedDownloadClient {
+pub struct ConfiguredDownloadClient {
     pub provider: Option<ClientProvider>,
     pub name: String,
     pub url: Option<String>,
@@ -82,9 +78,9 @@ pub struct ResolvedDownloadClient {
     pub priority: Option<String>,
 }
 
-impl std::fmt::Debug for ResolvedDownloadClient {
+impl std::fmt::Debug for ConfiguredDownloadClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ResolvedDownloadClient")
+        f.debug_struct("ConfiguredDownloadClient")
             .field("provider", &self.provider)
             .field("name", &self.name)
             .field(
@@ -394,7 +390,7 @@ fn encrypt(key: &str, value: &str) -> Result<String> {
     secret::encode(value).map_err(|e| anyhow!("encrypting {key}: {e}"))
 }
 
-pub fn map(ini: &ConfigIni, client: &ResolvedDownloadClient) -> Result<Mapping> {
+pub fn map(ini: &ConfigIni, client: &ConfiguredDownloadClient) -> Result<Mapping> {
     use ClientProvider::*;
     let provider = client
         .provider
@@ -702,7 +698,7 @@ fn canonical(key: &str, v: Option<&str>, encrypted: bool) -> Option<String> {
     }
 }
 
-pub fn plan(ini: &ConfigIni, client: &ResolvedDownloadClient) -> Result<ClientDiff> {
+pub fn plan(ini: &ConfigIni, client: &ConfiguredDownloadClient) -> Result<ClientDiff> {
     let mapping = map(ini, client)?;
     let encrypted = encrypts(ini);
     let stored = |key| canonical(key, ini.0.get(key).map(String::as_str), encrypted);
@@ -738,16 +734,16 @@ pub fn plan(ini: &ConfigIni, client: &ResolvedDownloadClient) -> Result<ClientDi
 mod tests {
     use super::*;
 
-    fn client(provider: ClientProvider) -> ResolvedDownloadClient {
-        ResolvedDownloadClient {
+    fn client(provider: ClientProvider) -> ConfiguredDownloadClient {
+        ConfiguredDownloadClient {
             provider: Some(provider),
             name: "dl".into(),
             ..Default::default()
         }
     }
 
-    fn sab(url: &str, key: &str) -> ResolvedDownloadClient {
-        ResolvedDownloadClient {
+    fn sab(url: &str, key: &str) -> ConfiguredDownloadClient {
+        ConfiguredDownloadClient {
             url: Some(url.into()),
             api_key: Some(key.into()),
             directory: Some("/downloads/complete".into()),
@@ -764,11 +760,11 @@ mod tests {
         )
     }
 
-    fn try_map(c: &ResolvedDownloadClient) -> Result<Mapping> {
+    fn try_map(c: &ConfiguredDownloadClient) -> Result<Mapping> {
         map(&ini(&[]), c)
     }
 
-    fn values(c: &ResolvedDownloadClient) -> Vec<(&'static str, &'static str, String)> {
+    fn values(c: &ConfiguredDownloadClient) -> Vec<(&'static str, &'static str, String)> {
         try_map(c)
             .unwrap()
             .settings
@@ -777,7 +773,7 @@ mod tests {
             .collect()
     }
 
-    fn value(c: &ResolvedDownloadClient, key: &str) -> String {
+    fn value(c: &ConfiguredDownloadClient, key: &str) -> String {
         values(c)
             .into_iter()
             .find(|(_, k, _)| *k == key)
@@ -785,7 +781,7 @@ mod tests {
             .2
     }
 
-    fn err(c: &ResolvedDownloadClient) -> String {
+    fn err(c: &ConfiguredDownloadClient) -> String {
         try_map(c).unwrap_err().to_string()
     }
 
@@ -812,7 +808,7 @@ mod tests {
                 s("Client", "nzb_downloader", "0"),
             ]
         );
-        let c = ResolvedDownloadClient {
+        let c = ConfiguredDownloadClient {
             directory: None,
             ..sab("http://10.0.0.15:8080", "K")
         };
@@ -836,8 +832,8 @@ mod tests {
         assert!(err(&sab("ftp://s:21", "K")).contains("http"));
     }
 
-    fn nzbget(url: &str) -> ResolvedDownloadClient {
-        ResolvedDownloadClient {
+    fn nzbget(url: &str) -> ConfiguredDownloadClient {
+        ConfiguredDownloadClient {
             url: Some(url.into()),
             ..client(ClientProvider::Nzbget)
         }
@@ -845,7 +841,7 @@ mod tests {
 
     #[test]
     fn nzbget_splits_the_port_and_maps_the_path_to_its_sub() {
-        let c = ResolvedDownloadClient {
+        let c = ConfiguredDownloadClient {
             username: Some("nzb".into()),
             password: Some("PW".into()),
             ..nzbget("https://nzb.example:6789")
@@ -901,7 +897,7 @@ mod tests {
     #[test]
     fn priorities_are_stored_as_the_words_mylar_maps() {
         let with = |provider: ClientProvider, p: &str| {
-            let c = ResolvedDownloadClient {
+            let c = ConfiguredDownloadClient {
                 provider: Some(provider),
                 url: Some("http://10.0.0.15:1".into()),
                 priority: Some(p.into()),
@@ -943,7 +939,7 @@ mod tests {
             ClientProvider::Utorrent,
         ] {
             for url in ["http://user:PW@h:1", "user:PW@h:1"] {
-                let c = ResolvedDownloadClient {
+                let c = ConfiguredDownloadClient {
                     provider: Some(provider),
                     ..sab(url, "K")
                 };
@@ -958,7 +954,7 @@ mod tests {
 
     #[test]
     fn secrets_are_encrypted_when_mylar_encrypts_them() {
-        let c = ResolvedDownloadClient {
+        let c = ConfiguredDownloadClient {
             username: Some("me".into()),
             password: Some("PW".into()),
             ..sab("http://10.0.0.15:8080", "SABKEY")
@@ -980,7 +976,7 @@ mod tests {
         assert_eq!(get(&on, "sab_username"), "me");
         assert_eq!(get(&on, "sab_host"), "http://10.0.0.15:8080");
 
-        let n = ResolvedDownloadClient {
+        let n = ConfiguredDownloadClient {
             password: Some("NPW".into()),
             ..nzbget("http://10.0.0.15:6789")
         };
@@ -1044,7 +1040,7 @@ mod tests {
 
     #[test]
     fn control_characters_are_refused_without_echoing_the_value() {
-        type Set = fn(&mut ResolvedDownloadClient, Option<String>);
+        type Set = fn(&mut ConfiguredDownloadClient, Option<String>);
         let fields: [(&str, Set); 7] = [
             ("url", |c, v| c.url = v),
             ("username", |c, v| c.username = v),
@@ -1096,7 +1092,7 @@ mod tests {
 
     #[test]
     fn a_literal_none_is_refused_in_any_field() {
-        type Set = fn(&mut ResolvedDownloadClient, Option<String>);
+        type Set = fn(&mut ConfiguredDownloadClient, Option<String>);
         let fields: [(&str, Set); 7] = [
             ("url", |c, v| c.url = v),
             ("username", |c, v| c.username = v),
@@ -1108,7 +1104,7 @@ mod tests {
         ];
         for (name, set) in fields {
             for provider in [ClientProvider::Sabnzbd, ClientProvider::Blackhole] {
-                let mut c = ResolvedDownloadClient {
+                let mut c = ConfiguredDownloadClient {
                     provider: Some(provider),
                     ..sab("http://10.0.0.15:8080", "K")
                 };
@@ -1122,7 +1118,7 @@ mod tests {
                 assert!(e.contains(name) && e.contains("None"), "{name}: {e}");
             }
         }
-        let c = ResolvedDownloadClient {
+        let c = ConfiguredDownloadClient {
             username: Some("none".into()),
             category: Some("NONE".into()),
             ..sab("http://10.0.0.15:8080", "K")
@@ -1136,7 +1132,7 @@ mod tests {
         for (name, c) in [
             (
                 "password",
-                ResolvedDownloadClient {
+                ConfiguredDownloadClient {
                     password: Some(" PW".into()),
                     ..sab("http://10.0.0.15:8080", "K")
                 },
@@ -1144,7 +1140,7 @@ mod tests {
             ("api_key", sab("http://10.0.0.15:8080", "K\t")),
             (
                 "password",
-                ResolvedDownloadClient {
+                ConfiguredDownloadClient {
                     password: Some(String::new()),
                     ..sab("http://10.0.0.15:8080", "K")
                 },
@@ -1154,7 +1150,7 @@ mod tests {
             let e = err(&c);
             assert!(e.contains(name) && !e.contains("PW"), "{name}: {e}");
         }
-        let c = ResolvedDownloadClient {
+        let c = ConfiguredDownloadClient {
             password: Some("p w".into()),
             username: Some("  me  ".into()),
             ..sab("http://10.0.0.15:8080", "K")
@@ -1165,7 +1161,7 @@ mod tests {
 
     #[test]
     fn debug_withholds_secrets_and_shows_the_rest() {
-        let c = ResolvedDownloadClient {
+        let c = ConfiguredDownloadClient {
             username: Some("someuser".into()),
             password: Some("PW123".into()),
             ..sab("http://10.0.0.15:8080", "KEY123")
@@ -1179,7 +1175,7 @@ mod tests {
                 "{dbg}"
             );
         }
-        let url = ResolvedDownloadClient {
+        let url = ConfiguredDownloadClient {
             url: Some("http://user:PW9@h:1".into()),
             ..c
         };
@@ -1208,7 +1204,7 @@ mod tests {
 
     #[test]
     fn reports_supplied_fields_with_no_setting() {
-        let c = ResolvedDownloadClient {
+        let c = ConfiguredDownloadClient {
             url: Some("http://unused:1".into()),
             directory: Some("/blackhole".into()),
             priority: Some("High".into()),
@@ -1235,17 +1231,17 @@ mod tests {
 
     #[test]
     fn refuses_incomplete_clients() {
-        let no_provider = ResolvedDownloadClient {
+        let no_provider = ConfiguredDownloadClient {
             name: "x".into(),
             ..Default::default()
         };
         assert!(err(&no_provider).contains("no provider"));
-        let no_key = ResolvedDownloadClient {
+        let no_key = ConfiguredDownloadClient {
             url: Some("http://s:8080".into()),
             ..client(ClientProvider::Sabnzbd)
         };
         assert!(err(&no_key).contains("api_key"));
-        let blank_key = ResolvedDownloadClient {
+        let blank_key = ConfiguredDownloadClient {
             api_key: Some("  ".into()),
             ..no_key
         };
@@ -1254,8 +1250,8 @@ mod tests {
         assert!(err(&client(ClientProvider::Blackhole)).contains("directory"));
     }
 
-    fn deluge(url: &str) -> ResolvedDownloadClient {
-        ResolvedDownloadClient {
+    fn deluge(url: &str) -> ConfiguredDownloadClient {
+        ConfiguredDownloadClient {
             url: Some(url.into()),
             username: Some("localclient".into()),
             password: Some("PW".into()),
@@ -1302,11 +1298,11 @@ mod tests {
             assert!(e.contains("IPv6"), "{url}: {e}");
         }
         for c in [
-            ResolvedDownloadClient {
+            ConfiguredDownloadClient {
                 username: None,
                 ..deluge("10.0.0.20:58846")
             },
-            ResolvedDownloadClient {
+            ConfiguredDownloadClient {
                 password: None,
                 ..deluge("10.0.0.20:58846")
             },
@@ -1321,7 +1317,7 @@ mod tests {
 
     #[test]
     fn torrent_clients_select_themselves_and_enable_torrents() {
-        let c = ResolvedDownloadClient {
+        let c = ConfiguredDownloadClient {
             url: Some("http://10.0.0.16:8080".into()),
             username: Some("admin".into()),
             password: Some("PW".into()),
@@ -1347,7 +1343,7 @@ mod tests {
             (ClientProvider::Transmission, "3"),
             (ClientProvider::Deluge, "4"),
         ] {
-            let c = ResolvedDownloadClient {
+            let c = ConfiguredDownloadClient {
                 provider: Some(provider),
                 ..deluge("http://10.0.0.16:1")
             };
@@ -1363,7 +1359,7 @@ mod tests {
     fn utorrent_host_keeps_its_path_and_gets_a_lowercase_scheme() {
         let host = |url: &str| {
             value(
-                &ResolvedDownloadClient {
+                &ConfiguredDownloadClient {
                     url: Some(url.into()),
                     ..client(ClientProvider::Utorrent)
                 },
@@ -1387,7 +1383,7 @@ mod tests {
             assert_eq!(host(url), stored, "{url}");
         }
         let refused = |url: &str| {
-            err(&ResolvedDownloadClient {
+            err(&ConfiguredDownloadClient {
                 url: Some(url.into()),
                 ..client(ClientProvider::Utorrent)
             })
@@ -1400,20 +1396,20 @@ mod tests {
 
     #[test]
     fn torrent_fields_refuse_control_characters_the_url_parser_drops() {
-        let qbit = ResolvedDownloadClient {
+        let qbit = ConfiguredDownloadClient {
             url: Some("http://10.0.0.16:8080/q\tb".into()),
             ..client(ClientProvider::Qbittorrent)
         };
-        let transmission = ResolvedDownloadClient {
+        let transmission = ConfiguredDownloadClient {
             url: Some("http://10.0.0.15:9091/custom\n/rpc".into()),
             ..client(ClientProvider::Transmission)
         };
-        let dir = ResolvedDownloadClient {
+        let dir = ConfiguredDownloadClient {
             url: Some("http://10.0.0.16:8080".into()),
             client_directory: Some("/data/\ntorrents".into()),
             ..client(ClientProvider::Qbittorrent)
         };
-        let watch = ResolvedDownloadClient {
+        let watch = ConfiguredDownloadClient {
             directory: Some("/watch\r".into()),
             ..client(ClientProvider::Watchdir)
         };
@@ -1431,7 +1427,7 @@ mod tests {
     #[test]
     fn qbittorrent_url_refuses_a_query_or_fragment() {
         for url in ["http://10.0.0.16:8080/?x=1", "http://10.0.0.16:8080#f"] {
-            let c = ResolvedDownloadClient {
+            let c = ConfiguredDownloadClient {
                 url: Some(url.into()),
                 ..client(ClientProvider::Qbittorrent)
             };
@@ -1439,8 +1435,8 @@ mod tests {
         }
     }
 
-    fn transmission(url: &str) -> ResolvedDownloadClient {
-        ResolvedDownloadClient {
+    fn transmission(url: &str) -> ConfiguredDownloadClient {
+        ConfiguredDownloadClient {
             url: Some(url.into()),
             ..client(ClientProvider::Transmission)
         }
@@ -1472,7 +1468,7 @@ mod tests {
 
     #[test]
     fn rtorrent_splits_the_rpc_path_out_of_the_host() {
-        let c = |url: &str| ResolvedDownloadClient {
+        let c = |url: &str| ConfiguredDownloadClient {
             url: Some(url.into()),
             ..client(ClientProvider::Rtorrent)
         };
@@ -1491,7 +1487,7 @@ mod tests {
     fn torrent_urls_need_http_where_mylar_does() {
         for provider in [ClientProvider::Qbittorrent, ClientProvider::Transmission] {
             for url in ["ftp://h:1", "h.example:1"] {
-                let c = ResolvedDownloadClient {
+                let c = ConfiguredDownloadClient {
                     provider: Some(provider),
                     url: Some(url.into()),
                     ..Default::default()
@@ -1503,7 +1499,7 @@ mod tests {
 
     #[test]
     fn directories_split_by_whose_view_they_are() {
-        let c = ResolvedDownloadClient {
+        let c = ConfiguredDownloadClient {
             url: Some("http://10.0.0.16:8080".into()),
             directory: Some("/mylar/downloads".into()),
             client_directory: Some("/data/torrents".into()),
@@ -1512,7 +1508,7 @@ mod tests {
         assert_eq!(value(&c, "qbittorrent_folder"), "/data/torrents");
         assert_eq!(try_map(&c).unwrap().ignored, vec!["directory".to_string()]);
 
-        let c = ResolvedDownloadClient {
+        let c = ConfiguredDownloadClient {
             client_directory: Some("/data/complete".into()),
             ..sab("http://10.0.0.15:8080", "K")
         };
@@ -1525,7 +1521,7 @@ mod tests {
 
     #[test]
     fn watchdir_needs_a_directory_and_reports_ignored_fields() {
-        let c = ResolvedDownloadClient {
+        let c = ConfiguredDownloadClient {
             url: Some("http://unused:1".into()),
             directory: Some("/watch".into()),
             ..client(ClientProvider::Watchdir)
@@ -1543,7 +1539,7 @@ mod tests {
         assert_eq!(m.ignored, vec!["url".to_string()]);
         assert!(err(&client(ClientProvider::Watchdir)).contains("directory"));
 
-        let c = ResolvedDownloadClient {
+        let c = ConfiguredDownloadClient {
             category: Some("comics".into()),
             priority: Some("High".into()),
             ..transmission("http://10.0.0.15:9091")
@@ -1564,7 +1560,7 @@ mod tests {
             ClientProvider::Rtorrent,
             ClientProvider::Utorrent,
         ] {
-            let c = ResolvedDownloadClient {
+            let c = ConfiguredDownloadClient {
                 provider: Some(provider),
                 ..deluge("http://10.0.0.16:1")
             };
@@ -1583,7 +1579,7 @@ mod tests {
         }
     }
 
-    fn changed(saved: &[(&str, &str)], c: &ResolvedDownloadClient) -> Vec<(String, String)> {
+    fn changed(saved: &[(&str, &str)], c: &ConfiguredDownloadClient) -> Vec<(String, String)> {
         plan(&ini(saved), c)
             .unwrap()
             .changes
@@ -1697,7 +1693,7 @@ mod tests {
             );
         }
 
-        let rt = ResolvedDownloadClient {
+        let rt = ConfiguredDownloadClient {
             url: Some("http://10.0.0.17:5000".into()),
             ..client(ClientProvider::Rtorrent)
         };
@@ -1713,7 +1709,7 @@ mod tests {
 
     #[test]
     fn encrypted_values_compare_by_plaintext_only_when_mylar_decrypts() {
-        let c = ResolvedDownloadClient {
+        let c = ConfiguredDownloadClient {
             username: Some("me".into()),
             ..sab("http://10.0.0.15:8080", "SABKEY")
         };
@@ -1743,7 +1739,7 @@ mod tests {
             vec![("sab_username".to_string(), "me".to_string())]
         );
 
-        let other = ResolvedDownloadClient {
+        let other = ConfiguredDownloadClient {
             api_key: Some("NEWKEY".into()),
             ..c
         };
@@ -1759,7 +1755,7 @@ mod tests {
             let mut s = SAB_SAVED.to_vec();
             s.retain(|(k, _)| *k != "sab_priority");
             s.push(("sab_priority", saved));
-            let c = ResolvedDownloadClient {
+            let c = ConfiguredDownloadClient {
                 priority: p.map(Into::into),
                 ..sab("http://10.0.0.15:8080", "SABKEY")
             };
@@ -1782,7 +1778,7 @@ mod tests {
 
     #[test]
     fn a_missing_key_reads_as_its_mylar_default() {
-        let c = ResolvedDownloadClient {
+        let c = ConfiguredDownloadClient {
             directory: None,
             ..sab("http://10.0.0.15:8080", "SABKEY")
         };
@@ -1803,7 +1799,7 @@ mod tests {
             .collect();
         assert!(changed(&unset, &c).is_empty());
 
-        let watch = ResolvedDownloadClient {
+        let watch = ConfiguredDownloadClient {
             directory: Some("/watch".into()),
             ..client(ClientProvider::Watchdir)
         };
@@ -1852,7 +1848,7 @@ mod tests {
 
     #[test]
     fn utorrent_host_compares_as_utorrent_py_builds_it() {
-        let c = |url: &str| ResolvedDownloadClient {
+        let c = |url: &str| ConfiguredDownloadClient {
             url: Some(url.into()),
             ..client(ClientProvider::Utorrent)
         };
@@ -1887,7 +1883,7 @@ mod tests {
 
     #[test]
     fn docker_sab_defaults_are_in_sync_when_orca_gives_no_directory() {
-        let c = ResolvedDownloadClient {
+        let c = ConfiguredDownloadClient {
             directory: None,
             ..sab("http://10.0.0.15:8080", "SABKEY")
         };
@@ -1902,7 +1898,7 @@ mod tests {
         assert!(with("/downloads", "1").is_empty());
         assert_eq!(with("/downloads", "False").len(), 1);
         assert_eq!(with("/other", "True").len(), 2);
-        let given = ResolvedDownloadClient {
+        let given = ConfiguredDownloadClient {
             directory: Some("/complete".into()),
             ..c
         };
@@ -1971,7 +1967,7 @@ mod tests {
 
     #[test]
     fn diff_edits_are_what_a_direct_write_needs() {
-        let c = ResolvedDownloadClient {
+        let c = ConfiguredDownloadClient {
             password: Some("50%off".into()),
             ..sab("http://10.0.0.15:8080", "SABKEY")
         };

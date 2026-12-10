@@ -2,13 +2,13 @@ use std::collections::BTreeSet;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use plugin_toolkit::media;
+use plugin_toolkit::media::{self, Poll};
 use plugin_toolkit::prelude::*;
 use plugin_toolkit::serde_json::Value;
 use plugin_toolkit::time::{self, Deadline, Polled, Probe};
 
 use crate::api::{ComicIssues, FoundComic, IssueState, Mylar};
-use crate::issues::{self, Include};
+use crate::issues::{self, IssueInclude};
 
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -141,12 +141,6 @@ fn canonical(id: &str) -> Option<String> {
 }
 
 /// How long `add` waits for Mylar's background ComicVine import to fill in a series.
-#[derive(Debug, Clone, Copy)]
-pub struct Poll {
-    pub interval: Duration,
-    pub attempts: u32,
-}
-
 pub const IMPORT_POLL: Poll = Poll {
     interval: Duration::from_secs(5),
     attempts: 60,
@@ -227,15 +221,15 @@ async fn listed(m: &Mylar, comic_id: &str, poll: Poll, deadline: &Deadline) -> R
 }
 
 /// Caps and paces `queueIssue` calls across every id in one `add` run.
-pub struct Budget {
+pub struct WantBudget {
     limit: usize,
     pace: Duration,
     used: usize,
 }
 
-impl Budget {
+impl WantBudget {
     pub fn new(limit: usize, pace: Duration) -> Self {
-        Budget {
+        WantBudget {
             limit,
             pace,
             used: 0,
@@ -247,7 +241,10 @@ impl Budget {
     }
 }
 
-fn unowned(comic: &ComicIssues, include: Include) -> impl Iterator<Item = (&IssueState, String)> {
+fn unowned(
+    comic: &ComicIssues,
+    include: IssueInclude,
+) -> impl Iterator<Item = (&IssueState, String)> {
     comic.issues.iter().filter_map(move |i| {
         if !issues::wantable(i.status.as_deref(), include) {
             return None;
@@ -260,8 +257,8 @@ async fn want_issues(
     comic: ComicIssues,
     settled: bool,
     m: &Mylar,
-    budget: &mut Budget,
-    include: Include,
+    budget: &mut WantBudget,
+    include: IssueInclude,
     deadline: &Deadline,
     row: &mut AddRow,
 ) -> Result<()> {
@@ -326,8 +323,8 @@ pub async fn add(
     want: bool,
     execute: bool,
     poll: Poll,
-    mut budget: Budget,
-    include: Include,
+    mut budget: WantBudget,
+    include: IssueInclude,
     max_new: usize,
     deadline: &Deadline,
 ) -> Result<AddReport> {
@@ -396,8 +393,8 @@ pub async fn add(
 async fn add_and_want(
     m: &Mylar,
     poll: Poll,
-    budget: &mut Budget,
-    include: Include,
+    budget: &mut WantBudget,
+    include: IssueInclude,
     want: bool,
     deadline: &Deadline,
     row: &mut AddRow,
@@ -548,8 +545,8 @@ mod tests {
                 false,
                 true,
                 FAST,
-                Budget::new(100, Duration::ZERO),
-                Include::default(),
+                WantBudget::new(100, Duration::ZERO),
+                IssueInclude::default(),
                 5,
                 &never(),
             )
@@ -662,8 +659,8 @@ mod tests {
                 true,
                 true,
                 FAST,
-                Budget::new(100, Duration::ZERO),
-                Include::default(),
+                WantBudget::new(100, Duration::ZERO),
+                IssueInclude::default(),
                 5,
                 &never(),
             )
@@ -703,8 +700,8 @@ mod tests {
                 false,
                 true,
                 FAST,
-                Budget::new(100, Duration::ZERO),
-                Include::default(),
+                WantBudget::new(100, Duration::ZERO),
+                IssueInclude::default(),
                 5,
                 &never(),
             )
@@ -733,8 +730,8 @@ mod tests {
                 true,
                 true,
                 FAST,
-                Budget::new(100, Duration::ZERO),
-                Include::default(),
+                WantBudget::new(100, Duration::ZERO),
+                IssueInclude::default(),
                 5,
                 &never(),
             )
@@ -759,8 +756,8 @@ mod tests {
                 true,
                 true,
                 FAST,
-                Budget::new(100, Duration::ZERO),
-                Include::default(),
+                WantBudget::new(100, Duration::ZERO),
+                IssueInclude::default(),
                 5,
                 &never(),
             )
@@ -795,8 +792,8 @@ mod tests {
                 true,
                 true,
                 FAST,
-                Budget::new(100, Duration::ZERO),
-                Include::default(),
+                WantBudget::new(100, Duration::ZERO),
+                IssueInclude::default(),
                 5,
                 &never(),
             )
@@ -846,8 +843,8 @@ mod tests {
                 true,
                 true,
                 FAST,
-                Budget::new(100, pace),
-                Include::default(),
+                WantBudget::new(100, pace),
+                IssueInclude::default(),
                 5,
                 &never(),
             )
@@ -870,8 +867,8 @@ mod tests {
                 false,
                 true,
                 FAST,
-                Budget::new(100, Duration::ZERO),
-                Include::default(),
+                WantBudget::new(100, Duration::ZERO),
+                IssueInclude::default(),
                 5,
                 &never(),
             )
@@ -903,8 +900,8 @@ mod tests {
                 true,
                 true,
                 FAST,
-                Budget::new(100, Duration::ZERO),
-                Include::default(),
+                WantBudget::new(100, Duration::ZERO),
+                IssueInclude::default(),
                 5,
                 &never(),
             )
@@ -1008,8 +1005,8 @@ mod tests {
                 true,
                 true,
                 FAST,
-                Budget::new(100, Duration::ZERO),
-                Include::default(),
+                WantBudget::new(100, Duration::ZERO),
+                IssueInclude::default(),
                 5,
                 &never(),
             )
@@ -1037,8 +1034,8 @@ mod tests {
                 true,
                 true,
                 FAST,
-                Budget::new(100, Duration::ZERO),
-                Include::default(),
+                WantBudget::new(100, Duration::ZERO),
+                IssueInclude::default(),
                 5,
                 &never(),
             )
@@ -1073,8 +1070,8 @@ mod tests {
                 true,
                 true,
                 FAST,
-                Budget::new(100, Duration::ZERO),
-                Include::default(),
+                WantBudget::new(100, Duration::ZERO),
+                IssueInclude::default(),
                 5,
                 &never(),
             )
@@ -1113,8 +1110,8 @@ mod tests {
                 true,
                 false,
                 FAST,
-                Budget::new(2, Duration::ZERO),
-                Include::default(),
+                WantBudget::new(2, Duration::ZERO),
+                IssueInclude::default(),
                 5,
                 &never(),
             )
@@ -1157,8 +1154,8 @@ mod tests {
                 true,
                 true,
                 FAST,
-                Budget::new(4, Duration::ZERO),
-                Include::default(),
+                WantBudget::new(4, Duration::ZERO),
+                IssueInclude::default(),
                 5,
                 &never(),
             )
@@ -1192,8 +1189,8 @@ mod tests {
                 true,
                 true,
                 FAST,
-                Budget::new(0, Duration::ZERO),
-                Include::default(),
+                WantBudget::new(0, Duration::ZERO),
+                IssueInclude::default(),
                 5,
                 &never(),
             )
@@ -1204,7 +1201,7 @@ mod tests {
         })
     }
 
-    async fn queued_by_status(include: Include) -> Vec<String> {
+    async fn queued_by_status(include: IssueInclude) -> Vec<String> {
         let server = MockServer::start().await;
         reply(&server, "getIndex", None, ok(json!([{"id": "2"}]))).await;
         reply(
@@ -1238,7 +1235,7 @@ mod tests {
             true,
             true,
             FAST,
-            Budget::new(100, Duration::ZERO),
+            WantBudget::new(100, Duration::ZERO),
             include,
             5,
             &never(),
@@ -1257,7 +1254,7 @@ mod tests {
     fn add_skips_snatched_and_ignored_by_default() {
         crate::mock::run(async {
             assert_eq!(
-                queued_by_status(Include::default()).await,
+                queued_by_status(IssueInclude::default()).await,
                 vec!["20", "21", "22"]
             );
         })
@@ -1266,7 +1263,7 @@ mod tests {
     #[test]
     fn add_include_snatched_queues_snatched() {
         crate::mock::run(async {
-            let include = Include {
+            let include = IssueInclude {
                 snatched: true,
                 ignored: false,
             };
@@ -1280,7 +1277,7 @@ mod tests {
     #[test]
     fn add_include_ignored_queues_ignored() {
         crate::mock::run(async {
-            let include = Include {
+            let include = IssueInclude {
                 snatched: false,
                 ignored: true,
             };
@@ -1304,8 +1301,8 @@ mod tests {
                 true,
                 true,
                 SLOW,
-                Budget::new(100, Duration::ZERO),
-                Include::default(),
+                WantBudget::new(100, Duration::ZERO),
+                IssueInclude::default(),
                 5,
                 &Deadline::after(Duration::from_secs(7)),
             )
@@ -1334,8 +1331,8 @@ mod tests {
                 true,
                 true,
                 SLOW,
-                Budget::new(100, Duration::ZERO),
-                Include::default(),
+                WantBudget::new(100, Duration::ZERO),
+                IssueInclude::default(),
                 5,
                 &Deadline::after(Duration::from_secs(7)),
             )
@@ -1373,8 +1370,8 @@ mod tests {
                 true,
                 true,
                 FAST,
-                Budget::new(3, Duration::ZERO),
-                Include::default(),
+                WantBudget::new(3, Duration::ZERO),
+                IssueInclude::default(),
                 5,
                 &never(),
             )
@@ -1404,8 +1401,8 @@ mod tests {
                 false,
                 true,
                 FAST,
-                Budget::new(100, Duration::ZERO),
-                Include::default(),
+                WantBudget::new(100, Duration::ZERO),
+                IssueInclude::default(),
                 2,
                 &never(),
             )
@@ -1442,8 +1439,8 @@ mod tests {
                     interval: Duration::from_secs(3600),
                     attempts: 5,
                 },
-                Budget::new(100, Duration::ZERO),
-                Include::default(),
+                WantBudget::new(100, Duration::ZERO),
+                IssueInclude::default(),
                 5,
                 &never(),
             )
@@ -1472,8 +1469,8 @@ mod tests {
                 true,
                 true,
                 FAST,
-                Budget::new(100, Duration::ZERO),
-                Include::default(),
+                WantBudget::new(100, Duration::ZERO),
+                IssueInclude::default(),
                 5,
                 &never(),
             )
@@ -1511,8 +1508,8 @@ mod tests {
                 true,
                 true,
                 FAST,
-                Budget::new(100, Duration::ZERO),
-                Include::default(),
+                WantBudget::new(100, Duration::ZERO),
+                IssueInclude::default(),
                 5,
                 &never(),
             )

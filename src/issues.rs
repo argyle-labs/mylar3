@@ -11,13 +11,13 @@ pub const IGNORED: &str = "Ignored";
 
 /// Which non-missing statuses a want run also re-queues.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct Include {
+pub struct IssueInclude {
     pub snatched: bool,
     pub ignored: bool,
 }
 
 /// Snatched may still be downloading and Ignored was set by the user, so both are opt-in.
-pub fn wantable(status: Option<&str>, include: Include) -> bool {
+pub fn wantable(status: Option<&str>, include: IssueInclude) -> bool {
     match status.map(str::trim).unwrap_or_default() {
         SNATCHED => include.snatched,
         IGNORED => include.ignored,

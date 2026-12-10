@@ -2,9 +2,9 @@ use plugin_toolkit::media;
 use plugin_toolkit::prelude::*;
 use plugin_toolkit::time;
 
-use crate::acquisition::{ClientProvider, ResolvedDownloadClient};
+use crate::acquisition::{ClientProvider, ConfiguredDownloadClient};
 use crate::api::Mylar;
-use crate::issues::{self, FailReport, Include, QueueReport, WantedReport};
+use crate::issues::{self, FailReport, IssueInclude, QueueReport, WantedReport};
 use crate::logs::{self, LogsReport};
 use crate::reconcile::{self, ReconcileReport, ResolveReport};
 use crate::remediate::{self, BacklogProcess, ConfigureReport};
@@ -283,7 +283,7 @@ fn torrent_client(
     args: &ConfigureArgs,
     dry_run: bool,
     get_secret: impl Fn(&str) -> Result<String>,
-) -> Result<Option<(ResolvedDownloadClient, Option<String>)>> {
+) -> Result<Option<(ConfiguredDownloadClient, Option<String>)>> {
     let Some(client) = args.torrent_client.as_deref() else {
         return Ok(None);
     };
@@ -313,7 +313,7 @@ fn torrent_client(
         _ => (None, args.torrent_directory.clone()),
     };
     Ok(Some((
-        ResolvedDownloadClient {
+        ConfiguredDownloadClient {
             provider: Some(provider),
             name: client.to_string(),
             url: args.torrent_url.clone(),
@@ -616,8 +616,8 @@ async fn mylar3_series_add(args: SeriesAddArgs, ctx: &ToolCtx) -> Result<AddRepo
         args.want,
         !ctx.dry_run(),
         watchlist::IMPORT_POLL,
-        watchlist::Budget::new(args.limit, want_pace(args.pace_ms)),
-        Include {
+        watchlist::WantBudget::new(args.limit, want_pace(args.pace_ms)),
+        IssueInclude {
             snatched: args.include_snatched,
             ignored: args.include_ignored,
         },
@@ -645,7 +645,7 @@ async fn mylar3_series_want(args: SeriesWantArgs, ctx: &ToolCtx) -> Result<WantR
         args.all,
         args.from.as_deref(),
         args.to.as_deref(),
-        Include {
+        IssueInclude {
             snatched: args.include_snatched,
             ignored: args.include_ignored,
         },
