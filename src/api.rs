@@ -61,12 +61,10 @@ pub struct Wanted {
     pub annuals: Vec<WantedIssue>,
 }
 
-/// One entry of Mylar's in-memory provider blocklist, from the web UI's `/blockProviders`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(crate = "plugin_toolkit::serde")]
 pub struct BlockedProvider {
     pub provider: String,
-    /// UTC, as Mylar formats it, e.g. `2026-12-08 3:04:05 PM`.
     pub resume: String,
     #[serde(default)]
     pub reason: Option<String>,
@@ -554,7 +552,6 @@ impl Mylar {
         if status == 401 {
             return Err(basic_auth_required(what));
         }
-        // Mylar builds without the route have no blocklist to report.
         if status == 404 {
             return Ok(Vec::new());
         }
