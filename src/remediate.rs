@@ -570,7 +570,9 @@ pub struct BacklogProcess {
     pub name: String,
     #[orca(description = "The requested folder with `.` and repeated or trailing `/` removed.")]
     pub folder: String,
-    #[orca(description = "Which Mylar download folder contains `folder`, e.g.")]
+    #[orca(
+        description = "Mylar setting and path that contain `folder`, e.g. `sab_directory /downloads/complete`."
+    )]
     pub allowed_by: String,
     #[orca(description = "Issues stuck at Snatched past the threshold before this call.")]
     pub stuck_snatched: usize,
