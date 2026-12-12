@@ -12,14 +12,14 @@ pub const MAX_BYTES: usize = 7 * 1024 * 1024;
 pub struct LogsReport {
     pub name: String,
     pub grep: Option<String>,
-    /// Newest lines skipped before this page.
+    #[orca(description = "Newest lines skipped before this page.")]
     pub offset: usize,
-    /// Lines in Mylar's in-memory log matching `grep`.
+    #[orca(description = "Lines in Mylar's in-memory log matching `grep`.")]
     pub matched: usize,
     pub returned: usize,
-    /// Lines were dropped to hold `lines` or the response size cap.
+    #[orca(description = "Lines were dropped to hold `lines` or the response size cap.")]
     pub truncated: bool,
-    /// `<time> <level> <message>`, oldest first.
+    #[orca(description = "`<time> <level> <message>`, oldest first.")]
     pub lines: Vec<String>,
 }
 

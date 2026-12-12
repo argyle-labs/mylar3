@@ -35,14 +35,16 @@ pub struct MissingIssue {
 #[orca_struct]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Gaps {
-    /// Runs of whole numbers with no issue row, at most `MAX_GAP_RANGES`.
+    #[orca(description = "Runs of whole numbers with no issue row, at most `MAX_GAP_RANGES`.")]
     pub ranges: Vec<NumberRange>,
-    /// Whole numbers missing across every range, including any truncated away.
+    #[orca(
+        description = "Whole numbers missing across every range, including any truncated away."
+    )]
     pub missing: usize,
     pub truncated: bool,
-    /// Numbering spans far more than the issue count, so gaps are not listed.
+    #[orca(description = "Numbering spans far more than the issue count, so gaps are not listed.")]
     pub renumbered_or_sparse: Option<NumberRange>,
-    /// Numbers far past the known issue total, left out of the gap ranges.
+    #[orca(description = "Numbers far past the known issue total, left out of the gap ranges.")]
     pub outliers: Vec<i64>,
 }
 
@@ -51,11 +53,13 @@ pub struct Gaps {
 pub struct AnnualAudit {
     pub total_annuals: usize,
     pub by_status: Vec<IssueStatusCount>,
-    /// Annuals not Downloaded, Archived, Snatched or Ignored.
+    #[orca(description = "Annuals not Downloaded, Archived, Snatched or Ignored.")]
     pub missing: Vec<MissingIssue>,
     pub in_flight: Vec<MissingIssue>,
     pub ignored: Vec<MissingIssue>,
-    /// Missing annuals Mylar returned without an IssueID; `want` cannot queue them.
+    #[orca(
+        description = "Missing annuals Mylar returned without an IssueID; `want` cannot queue them."
+    )]
     pub no_id: usize,
 }
 
@@ -66,19 +70,27 @@ pub struct ComicSeriesAudit {
     pub series: Option<String>,
     pub total_issues: usize,
     pub by_status: Vec<IssueStatusCount>,
-    /// Issues not Downloaded, Archived, Snatched or Ignored.
+    #[orca(description = "Issues not Downloaded, Archived, Snatched or Ignored.")]
     pub missing: Vec<MissingIssue>,
-    /// Snatched issues still downloading or awaiting post-processing.
+    #[orca(description = "Snatched issues still downloading or awaiting post-processing.")]
     pub in_flight: Vec<MissingIssue>,
-    /// Issues the user marked Ignored.
+    #[orca(description = "Issues the user marked Ignored.")]
     pub ignored: Vec<MissingIssue>,
-    /// Missing issues Mylar returned without an IssueID; `want` cannot queue them.
+    #[orca(
+        description = "Missing issues Mylar returned without an IssueID; `want` cannot queue them."
+    )]
     pub no_id: usize,
-    /// Non-negative whole numbers between the lowest and highest issue with no issue row.
+    #[orca(
+        description = "Non-negative whole numbers between the lowest and highest issue with no issue row."
+    )]
     pub gaps: Gaps,
-    /// The series' annuals, numbered apart from its issues, so no gaps are computed.
+    #[orca(
+        description = "The series' annuals, numbered apart from its issues, so no gaps are computed."
+    )]
     pub annuals: AnnualAudit,
-    /// No missing issue, numbering gap, renumbered/sparse numbering or missing annual.
+    #[orca(
+        description = "No missing issue, numbering gap, renumbered/sparse numbering or missing annual."
+    )]
     pub complete: bool,
 }
 
@@ -95,7 +107,9 @@ pub struct SeriesError {
 pub struct AuditReport {
     pub name: String,
     pub series_checked: usize,
-    /// Series with a missing issue, a numbering gap, renumbered/sparse numbering or a missing annual.
+    #[orca(
+        description = "Series with a missing issue, a numbering gap, renumbered/sparse numbering or a missing annual."
+    )]
     pub incomplete: usize,
     pub missing_issues: usize,
     pub in_flight_issues: usize,
@@ -106,12 +120,14 @@ pub struct AuditReport {
     pub ignored_annuals: usize,
     pub no_id_annuals: usize,
     pub gaps: usize,
-    /// Series whose numbering is too sparse to list gaps.
+    #[orca(description = "Series whose numbering is too sparse to list gaps.")]
     pub renumbered_or_sparse: usize,
-    /// Regular issues only; each series' `annuals.by_status` counts its annuals.
+    #[orca(
+        description = "Regular issues only; each series' `annuals.by_status` counts its annuals."
+    )]
     pub by_status: Vec<IssueStatusCount>,
     pub series: Vec<ComicSeriesAudit>,
-    /// Series whose issues could not be read.
+    #[orca(description = "Series whose issues could not be read.")]
     pub errors: Vec<SeriesError>,
 }
 
@@ -133,7 +149,7 @@ pub struct WantRow {
     pub issue_number: Option<String>,
     pub annual: bool,
     pub previous_status: String,
-    /// Mylar marked the issue Wanted and a search was requested.
+    #[orca(description = "Mylar marked the issue Wanted and a search was requested.")]
     pub search_requested: bool,
     pub error: Option<String>,
 }
@@ -145,18 +161,22 @@ pub struct WantReport {
     pub dry_run: bool,
     pub queued: usize,
     pub failed: usize,
-    /// Issues and annuals in scope that could be queued.
+    #[orca(description = "Issues and annuals in scope that could be queued.")]
     pub wantable: usize,
-    /// Issues and annuals this run queues (or, on a dry run, would queue), at most `limit`.
+    #[orca(
+        description = "Issues and annuals this run queues (or, on a dry run, would queue), at most `limit`."
+    )]
     pub selected: usize,
-    /// Wantable issues and annuals left for a later run.
+    #[orca(description = "Wantable issues and annuals left for a later run.")]
     pub remaining: usize,
     pub issues: Vec<WantRow>,
-    /// Wantable issues whose number a `from`/`to` range cannot place; not queued.
+    #[orca(
+        description = "Wantable issues whose number a `from`/`to` range cannot place; not queued."
+    )]
     pub unranged: Vec<UnrangedIssue>,
-    /// Wantable annuals left out because a `from`/`to` range was given.
+    #[orca(description = "Wantable annuals left out because a `from`/`to` range was given.")]
     pub annuals_excluded: usize,
-    /// Series whose issues could not be read.
+    #[orca(description = "Series whose issues could not be read.")]
     pub errors: Vec<SeriesError>,
 }
 

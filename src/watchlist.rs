@@ -13,7 +13,7 @@ use crate::issues::{self, IssueInclude};
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Candidate {
-    /// ComicVine volume id, which Mylar uses as the series' ComicID.
+    #[orca(description = "ComicVine volume id, which Mylar uses as the series' ComicID.")]
     pub comic_id: String,
     pub name: Option<String>,
     pub year: Option<String>,
@@ -35,7 +35,7 @@ pub struct QueuedIssue {
     pub issue_id: String,
     pub issue_number: Option<String>,
     pub previous_status: Option<String>,
-    /// Mylar marked the issue Wanted and a search was requested.
+    #[orca(description = "Mylar marked the issue Wanted and a search was requested.")]
     pub search_requested: bool,
     pub error: Option<String>,
 }
@@ -44,27 +44,39 @@ pub struct QueuedIssue {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AddRow {
     pub comic_id: String,
-    /// Already on the watchlist, so not added again; `want` still queues its unowned issues.
+    #[orca(
+        description = "Already on the watchlist, so not added again; `want` still queues its unowned issues."
+    )]
     pub already_listed: bool,
     pub added: bool,
     pub series: Option<String>,
     pub issues: Vec<QueuedIssue>,
-    /// Unowned issues found; on a dry run, unknown (`None`) for a series not yet added.
+    #[orca(
+        description = "Unowned issues found; on a dry run, unknown (`None`) for a series not yet added."
+    )]
     pub wantable: Option<usize>,
-    /// Issues this run queues (or, on a dry run, would queue).
+    #[orca(description = "Issues this run queues (or, on a dry run, would queue).")]
     pub selected: Option<usize>,
-    /// Unowned issues left unqueued by the run limit; re-run `series.add` to queue them.
+    #[orca(
+        description = "Unowned issues left unqueued by the run limit; re-run `series.add` to queue them."
+    )]
     pub remaining: Option<usize>,
-    /// The issue list was still growing when read, so `remaining` undercounts.
+    #[orca(
+        description = "The issue list was still growing when read, so `remaining` undercounts."
+    )]
     pub remaining_partial: bool,
-    /// ComicVine's issue count for the series.
+    #[orca(description = "ComicVine's issue count for the series.")]
     pub expected: Option<usize>,
-    /// Issues Mylar listed when the count was read.
+    #[orca(description = "Issues Mylar listed when the count was read.")]
     pub loaded: Option<usize>,
-    /// `expected - loaded` once the count settled below it (e.g. a missing or merged ComicVine issue); informational, not an error.
+    #[orca(
+        description = "`expected - loaded` once the count settled below it (e.g. a missing or merged ComicVine issue); informational, not an error."
+    )]
     pub shortfall: Option<usize>,
     pub error: Option<String>,
-    /// Work left for a re-run: not attempted past `max_new`, want deferred, import still loading, or run deadline reached.
+    #[orca(
+        description = "Work left for a re-run: not attempted past `max_new`, want deferred, import still loading, or run deadline reached."
+    )]
     pub pending: Option<String>,
 }
 
@@ -77,19 +89,21 @@ pub struct AddReport {
     pub added: usize,
     pub already_listed: usize,
     pub queued: usize,
-    /// Series rows with an error: add refused, never listed or no issues.
+    #[orca(description = "Series rows with an error: add refused, never listed or no issues.")]
     pub series_failed: usize,
-    /// Issues Mylar's queueIssue refused.
+    #[orca(description = "Issues Mylar's queueIssue refused.")]
     pub issues_failed: usize,
-    /// Issues this run queues (or, on a dry run, would queue), at most `limit`.
+    #[orca(
+        description = "Issues this run queues (or, on a dry run, would queue), at most `limit`."
+    )]
     pub selected: usize,
-    /// Known unowned issues left for a later run.
+    #[orca(description = "Known unowned issues left for a later run.")]
     pub remaining: usize,
-    /// Series whose counts are unknown until added (dry run only).
+    #[orca(description = "Series whose counts are unknown until added (dry run only).")]
     pub unknown: usize,
-    /// Series rows with work left for a re-run (`pending`).
+    #[orca(description = "Series rows with work left for a re-run (`pending`).")]
     pub pending: usize,
-    /// Series whose settled issue count is below ComicVine's (`shortfall`).
+    #[orca(description = "Series whose settled issue count is below ComicVine's (`shortfall`).")]
     pub short: usize,
     pub series: Vec<AddRow>,
 }

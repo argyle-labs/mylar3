@@ -28,7 +28,7 @@ pub struct SabEntry {
     pub status: Option<String>,
     pub fail_message: Option<String>,
     pub storage: Option<String>,
-    /// Unix seconds.
+    #[orca(description = "Unix seconds.")]
     pub completed: Option<i64>,
 }
 
@@ -51,23 +51,27 @@ pub struct ReconciledSnatch {
     pub comic_id: Option<String>,
     pub comic: String,
     pub issue: String,
-    /// Mylar's local time.
+    #[orca(description = "Mylar's local time.")]
     pub snatched_at: String,
     pub provider: Option<String>,
-    /// Mylar's `Hash` column; the SAB nzo_id when Mylar stored one.
+    #[orca(description = "Mylar's `Hash` column; the SAB nzo_id when Mylar stored one.")]
     pub nzo_id: Option<String>,
-    /// Snatched rows Mylar holds for this issue.
+    #[orca(description = "Snatched rows Mylar holds for this issue.")]
     pub grabs: usize,
     pub class: GrabClass,
-    /// `nzo_id` or `name`.
+    #[orca(description = "`nzo_id` or `name`.")]
     pub matched_by: Option<String>,
-    /// Matching SAB queue job, else newest matching history entry.
+    #[orca(description = "Matching SAB queue job, else newest matching history entry.")]
     pub sab: Option<SabEntry>,
-    /// SAB queue and history entries matching this issue.
+    #[orca(description = "SAB queue and history entries matching this issue.")]
     pub sab_matches: usize,
-    /// For `name_mismatch`: newest SAB job names for the series that carry no matching issue number.
+    #[orca(
+        description = "For `name_mismatch`: newest SAB job names for the series that carry no matching issue number."
+    )]
     pub candidates: Vec<String>,
-    /// Set when the only name match sits outside the configured SAB category; never auto-acted on.
+    #[orca(
+        description = "Set when the only name match sits outside the configured SAB category; never auto-acted on."
+    )]
     pub review: Option<String>,
 }
 
@@ -88,17 +92,17 @@ pub struct ReconcileSummary {
 pub struct ReconcileReport {
     pub name: String,
     pub threshold_hours: u32,
-    /// SAB base URL as Mylar holds it.
+    #[orca(description = "SAB base URL as Mylar holds it.")]
     pub sab_host: String,
     pub sab_category: String,
-    /// SAB history entries read, across every category.
+    #[orca(description = "SAB history entries read, across every category.")]
     pub sab_history_entries: usize,
     pub sab_queue_entries: usize,
-    /// Counts over every stuck grab, not just this page.
+    #[orca(description = "Counts over every stuck grab, not just this page.")]
     pub summary: ReconcileSummary,
     pub offset: usize,
     pub limit: usize,
-    /// Stuck grabs remain past this page.
+    #[orca(description = "Stuck grabs remain past this page.")]
     pub truncated: bool,
     pub rows: Vec<ReconciledSnatch>,
 }
@@ -199,13 +203,17 @@ pub struct ResolvedGrab {
     pub comic: String,
     pub issue: String,
     pub class: GrabClass,
-    /// `fail` (release goes on Mylar's failed list), `post_process` (SAB finished it; run `mylar3.backlog.process` on its folder), `review` (SAB has no record but the grab is not provably dead) or `none`.
+    #[orca(
+        description = "`fail` (release goes on Mylar's failed list), `post_process` (SAB finished it; run `mylar3.backlog.process` on its folder), `review` (SAB has no record but the grab is not provably dead) or `none`."
+    )]
     pub action: String,
-    /// SAB's storage path for a completed download.
+    #[orca(description = "SAB's storage path for a completed download.")]
     pub storage: Option<String>,
-    /// Why a `sab_missing` grab is `review` rather than `fail`.
+    #[orca(description = "Why a `sab_missing` grab is `review` rather than `fail`.")]
     pub reason: Option<String>,
-    /// The fail went through and Mylar re-read the issue as no longer Snatched by that grab.
+    #[orca(
+        description = "The fail went through and Mylar re-read the issue as no longer Snatched by that grab."
+    )]
     pub failed: bool,
     pub error: Option<String>,
 }
@@ -215,12 +223,12 @@ pub struct ResolvedGrab {
 pub struct ResolveReport {
     pub name: String,
     pub threshold_hours: u32,
-    /// `sab_missing` grabs younger than this stay `review`.
+    #[orca(description = "`sab_missing` grabs younger than this stay `review`.")]
     pub missing_after_days: u32,
     pub summary: ReconcileSummary,
-    /// Grabs whose release was failed.
+    #[orca(description = "Grabs whose release was failed.")]
     pub failed: usize,
-    /// Grabs that needed a fail which did not go through.
+    #[orca(description = "Grabs that needed a fail which did not go through.")]
     pub errors: usize,
     pub rows: Vec<ResolvedGrab>,
     pub dry_run: bool,
