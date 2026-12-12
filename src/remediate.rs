@@ -140,9 +140,9 @@ pub const DEFAULT_USENET_RETENTION: u32 = 6000;
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingChange {
-    /// `config.ini` key.
+    #[orca(description = "`config.ini` key.")]
     pub key: String,
-    /// `None` when the key is absent from `config.ini`.
+    #[orca(description = "`None` when the key is absent from `config.ini`.")]
     pub current: Option<String>,
     pub target: String,
     pub reason: String,
@@ -153,13 +153,13 @@ pub struct SettingChange {
 pub struct ConfigureReport {
     pub name: String,
     pub changes: Vec<SettingChange>,
-    /// Drift this tool will not write, with what to set by hand.
+    #[orca(description = "Drift this tool will not write, with what to set by hand.")]
     pub manual: Vec<String>,
-    /// No changes and nothing manual.
+    #[orca(description = "No changes and nothing manual.")]
     pub in_sync: bool,
-    /// Mylar accepted the settings form.
+    #[orca(description = "Mylar accepted the settings form.")]
     pub applied: bool,
-    /// A re-read after the write shows every change and nothing else moved.
+    #[orca(description = "A re-read after the write shows every change and nothing else moved.")]
     pub verified: bool,
     pub dry_run: bool,
 }
@@ -568,14 +568,16 @@ pub async fn configure(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BacklogProcess {
     pub name: String,
-    /// The requested folder with `.` and repeated or trailing `/` removed.
+    #[orca(description = "The requested folder with `.` and repeated or trailing `/` removed.")]
     pub folder: String,
-    /// Which Mylar download folder contains `folder`, e.g.
+    #[orca(
+        description = "Which Mylar download folder setting contains `folder`: `sab_directory` or `check_folder`."
+    )]
     pub allowed_by: String,
-    /// Issues stuck at Snatched past the threshold before this call.
+    #[orca(description = "Issues stuck at Snatched past the threshold before this call.")]
     pub stuck_snatched: usize,
     pub stuck_hours: u32,
-    /// Mylar accepted the post-processing request.
+    #[orca(description = "Mylar accepted the post-processing request.")]
     pub queued: bool,
     pub mylar_reply: Option<String>,
     pub dry_run: bool,

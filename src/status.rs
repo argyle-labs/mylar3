@@ -36,33 +36,37 @@ pub const MAX_SERIES_LOOKUPS: usize = 50;
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RetentionCheck {
-    /// Days Mylar sends as newznab `maxage`; indexers drop older posts.
+    #[orca(description = "Days Mylar sends as newznab `maxage`; indexers drop older posts.")]
     pub usenet_retention_days: Option<i64>,
-    /// Posts older than this date are filtered out by the indexer.
+    #[orca(description = "Posts older than this date are filtered out by the indexer.")]
     pub cutoff_date: Option<String>,
-    /// Oldest release (else cover) date among Wanted issues and annuals.
+    #[orca(description = "Oldest release (else cover) date among Wanted issues and annuals.")]
     pub oldest_wanted_date: Option<String>,
-    /// Wanted issues with a usable date.
+    #[orca(description = "Wanted issues with a usable date.")]
     pub wanted_dated: usize,
-    /// Wanted issues released before `cutoff_date`.
+    #[orca(description = "Wanted issues released before `cutoff_date`.")]
     pub wanted_before_cutoff: Option<usize>,
-    /// The cutoff hides at least one Wanted issue.
+    #[orca(description = "The cutoff hides at least one Wanted issue.")]
     pub drift: Option<bool>,
-    /// Smallest retention, in days, whose cutoff reaches `oldest_wanted_date`.
+    #[orca(
+        description = "Smallest retention, in days, whose cutoff reaches `oldest_wanted_date`."
+    )]
     pub covering_days: Option<i64>,
 }
 
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PostProcessingCheck {
-    /// `sabnzbd`, `nzbget`, `blackhole`, `none`, or Mylar's raw value.
+    #[orca(description = "`sabnzbd`, `nzbget`, `blackhole`, `none`, or Mylar's raw value.")]
     pub nzb_downloader: Option<String>,
     pub sab_host: Option<String>,
     pub sab_api_key_set: Option<bool>,
     pub sab_category: Option<String>,
-    /// `sab_client_post_processing`: Mylar polls SAB and imports finished jobs.
+    #[orca(
+        description = "`sab_client_post_processing`: Mylar polls SAB and imports finished jobs."
+    )]
     pub completed_download_handling: Option<bool>,
-    /// `sab_to_mylar`: map SAB's storage path onto `sab_directory`.
+    #[orca(description = "`sab_to_mylar`: map SAB's storage path onto `sab_directory`.")]
     pub sab_to_mylar: Option<bool>,
     pub sab_directory: Option<String>,
     pub post_processing: Option<bool>,
@@ -75,7 +79,7 @@ pub struct PostProcessingCheck {
 pub struct StuckIssue {
     pub comic: String,
     pub issue: String,
-    /// Mylar's local time.
+    #[orca(description = "Mylar's local time.")]
     pub snatched_at: String,
     pub provider: Option<String>,
 }
@@ -84,9 +88,11 @@ pub struct StuckIssue {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StuckSnatched {
     pub threshold_hours: u32,
-    /// Issues whose latest history row is `Snatched` and older than the threshold.
+    #[orca(
+        description = "Issues whose latest history row is `Snatched` and older than the threshold."
+    )]
     pub count: usize,
-    /// Issues grabbed more than once.
+    #[orca(description = "Issues grabbed more than once.")]
     pub repeat_grabbed: usize,
     pub oldest: Option<String>,
     pub sample: Vec<StuckIssue>,
@@ -95,9 +101,9 @@ pub struct StuckSnatched {
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchCheck {
-    /// Minutes between provider hits.
+    #[orca(description = "Minutes between provider hits.")]
     pub search_delay_minutes: Option<i64>,
-    /// A whole number of at least 1, the only form Mylar honours.
+    #[orca(description = "A whole number of at least 1, the only form Mylar honours.")]
     pub search_delay_valid: Option<bool>,
 }
 
@@ -107,11 +113,11 @@ pub struct TorrentCheck {
     pub torrents_enabled: Option<bool>,
     pub torrent_search_enabled: Option<bool>,
     pub torznab_enabled: Option<bool>,
-    /// Configured torrent client name, or Mylar's raw value.
+    #[orca(description = "Configured torrent client name, or Mylar's raw value.")]
     pub downloader: Option<String>,
-    /// The selected downloader has its host (or watch dir) set.
+    #[orca(description = "The selected downloader has its host (or watch dir) set.")]
     pub client_configured: Option<bool>,
-    /// Torrent results can be grabbed but have nowhere to go.
+    #[orca(description = "Torrent results can be grabbed but have nowhere to go.")]
     pub drift: Option<bool>,
 }
 
@@ -136,39 +142,47 @@ pub struct StatusReport {
     pub torrents: TorrentCheck,
     pub blocked_providers: Vec<ProviderBlock>,
     pub blocked_providers_error: Option<String>,
-    /// Series audit totals; only present when `deep` was requested.
+    #[orca(description = "Series audit totals; only present when `deep` was requested.")]
     pub audit: Option<ComicAuditSummary>,
-    /// Why the settings table could not be read.
+    #[orca(description = "Why the settings table could not be read.")]
     pub config_error: Option<String>,
-    /// Settings that could not be read (absent from `config.ini` or table unreadable).
+    #[orca(
+        description = "Settings that could not be read (absent from `config.ini` or table unreadable)."
+    )]
     pub unknown: Vec<String>,
-    /// Detected drift, one line each.
+    #[orca(description = "Detected drift, one line each.")]
     pub findings: Vec<String>,
-    /// Informational lines that do not affect `healthy`.
+    #[orca(description = "Informational lines that do not affect `healthy`.")]
     pub notes: Vec<String>,
-    /// No findings and the settings table was readable.
+    #[orca(description = "No findings and the settings table was readable.")]
     pub healthy: bool,
 }
 
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComicAuditSummary {
-    /// Series with an issue `series.want` can queue.
+    #[orca(description = "Series with an issue `series.want` can queue.")]
     pub wantable_series: usize,
     pub wantable_issues: usize,
-    /// Wantable issues with no IssueID; `series.want` reports them as error rows.
+    #[orca(
+        description = "Wantable issues with no IssueID; `series.want` reports them as error rows."
+    )]
     pub unqueueable_issues: usize,
-    /// Series with an annual `series.want` can queue.
+    #[orca(description = "Series with an annual `series.want` can queue.")]
     pub wantable_annual_series: usize,
     pub wantable_annuals: usize,
-    /// Wantable annuals with no IssueID or no number; `series.want` reports them as error rows.
+    #[orca(
+        description = "Wantable annuals with no IssueID or no number; `series.want` reports them as error rows."
+    )]
     pub unqueueable_annuals: usize,
-    /// Series with a whole-number gap that has no issue row.
+    #[orca(description = "Series with a whole-number gap that has no issue row.")]
     pub gap_series: usize,
     pub gaps: usize,
-    /// Series whose numbering spans far more than its issue count, so gaps are not listed.
+    #[orca(
+        description = "Series whose numbering spans far more than its issue count, so gaps are not listed."
+    )]
     pub renumbered_or_sparse: usize,
-    /// Series whose issues could not be read.
+    #[orca(description = "Series whose issues could not be read.")]
     pub errors: usize,
 }
 

@@ -35,11 +35,13 @@ pub struct QueueReport {
     pub comic_id: Option<String>,
     pub issue_number: Option<String>,
     pub annual: bool,
-    /// Story arc the issue was queued through, for a reading-list issue off the watchlist.
+    #[orca(
+        description = "Story arc the issue was queued through, for a reading-list issue off the watchlist."
+    )]
     pub story_arc: Option<String>,
-    /// Status before queueing; known only when resolved by series.
+    #[orca(description = "Status before queueing; known only when resolved by series.")]
     pub previous_status: Option<String>,
-    /// Mylar marked the issue Wanted and a search was requested.
+    #[orca(description = "Mylar marked the issue Wanted and a search was requested.")]
     pub search_requested: bool,
 }
 
@@ -49,11 +51,13 @@ pub struct FailReport {
     pub name: String,
     pub issue_id: String,
     pub comic_id: String,
-    /// Provider of the newest Snatched grab, now on Mylar's failed list.
+    #[orca(description = "Provider of the newest Snatched grab, now on Mylar's failed list.")]
     pub provider: Option<String>,
-    /// Issue status re-read after the fail.
+    #[orca(description = "Issue status re-read after the fail.")]
     pub status_after: Option<String>,
-    /// `failed_auto` is on, so Mylar requested a search skipping the failed release.
+    #[orca(
+        description = "`failed_auto` is on, so Mylar requested a search skipping the failed release."
+    )]
     pub search_requested: bool,
 }
 

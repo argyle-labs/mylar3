@@ -42,14 +42,16 @@ pub const DEFAULT_STUCK_HOURS: u32 = 24;
 
 #[orca_struct(args)]
 pub struct StatusArgs {
-    /// Registered mylar3 endpoint name.
+    #[orca(description = "Registered mylar3 endpoint name.")]
     #[arg(long)]
     pub name: String,
-    /// A grab still at Snatched after this many hours counts as stuck.
+    #[orca(description = "A grab still at Snatched after this many hours counts as stuck.")]
     #[arg(long, default_value_t = DEFAULT_STUCK_HOURS)]
     #[serde(default = "default_stuck_hours")]
     pub stuck_hours: u32,
-    /// Also audit every watchlist series (one getComic each) for wantable issues and gaps.
+    #[orca(
+        description = "Also audit every watchlist series (one getComic each) for wantable issues and gaps."
+    )]
     #[arg(long)]
     #[serde(default)]
     pub deep: bool,
@@ -59,8 +61,13 @@ fn default_stuck_hours() -> u32 {
     DEFAULT_STUCK_HOURS
 }
 
-/// Detect settings drift and stuck grabs that silently break comic downloads.
-#[orca_tool(domain = "mylar3", verb = "status", role = "read")]
+#[orca_tool(
+    id = "01a267e5-fd35-7dc7-b0a0-234c5d5e9546",
+    domain = "mylar3",
+    verb = "status",
+    role = "read",
+    description = "Detect settings drift and stuck grabs that silently break comic downloads."
+)]
 async fn mylar3_status(args: StatusArgs, _ctx: &ToolCtx) -> Result<StatusReport> {
     let m = connect(&args.name).await?;
     status::status(&args.name, &m, args.stuck_hours, args.deep).await
@@ -68,18 +75,18 @@ async fn mylar3_status(args: StatusArgs, _ctx: &ToolCtx) -> Result<StatusReport>
 
 #[orca_struct(args)]
 pub struct ReconcileArgs {
-    /// Registered mylar3 endpoint name.
+    #[orca(description = "Registered mylar3 endpoint name.")]
     #[arg(long)]
     pub name: String,
-    /// Only grabs still at Snatched after this many hours are reconciled.
+    #[orca(description = "Only grabs still at Snatched after this many hours are reconciled.")]
     #[arg(long, default_value_t = DEFAULT_STUCK_HOURS)]
     #[serde(default = "default_stuck_hours")]
     pub stuck_hours: u32,
-    /// Stuck grabs to skip, oldest first.
+    #[orca(description = "Stuck grabs to skip, oldest first.")]
     #[arg(long, default_value_t = 0)]
     #[serde(default)]
     pub offset: usize,
-    /// Stuck grabs to return, at most 1000.
+    #[orca(description = "Stuck grabs to return, at most 1000.")]
     #[arg(long, default_value_t = reconcile::DEFAULT_LIMIT)]
     #[serde(default = "default_reconcile_limit")]
     pub limit: usize,
@@ -89,8 +96,13 @@ fn default_reconcile_limit() -> usize {
     reconcile::DEFAULT_LIMIT
 }
 
-/// Match each stuck Snatched grab to SABnzbd's history (via the SAB host and key Mylar holds) and classify it.
-#[orca_tool(domain = "mylar3", verb = "snatched.reconcile", role = "read")]
+#[orca_tool(
+    id = "01a267e5-fd35-7b79-8718-4a62e27250eb",
+    domain = "mylar3",
+    verb = "snatched.reconcile",
+    role = "read",
+    description = "Match each stuck Snatched grab to SABnzbd's history (via the SAB host and key Mylar holds) and classify it."
+)]
 async fn mylar3_snatched_reconcile(args: ReconcileArgs, _ctx: &ToolCtx) -> Result<ReconcileReport> {
     let m = connect(&args.name).await?;
     reconcile::reconcile(&args.name, &m, args.stuck_hours, args.offset, args.limit).await
@@ -98,18 +110,22 @@ async fn mylar3_snatched_reconcile(args: ReconcileArgs, _ctx: &ToolCtx) -> Resul
 
 #[orca_struct(args)]
 pub struct ResolveArgs {
-    /// Registered mylar3 endpoint name.
+    #[orca(description = "Registered mylar3 endpoint name.")]
     #[arg(long)]
     pub name: String,
-    /// Only grabs still at Snatched after this many hours are resolved.
+    #[orca(description = "Only grabs still at Snatched after this many hours are resolved.")]
     #[arg(long, default_value_t = DEFAULT_STUCK_HOURS)]
     #[serde(default = "default_stuck_hours")]
     pub stuck_hours: u32,
-    /// Also fail grabs SABnzbd has no queue or history record of, once older than `missing_after_days` and still Snatched in Mylar; others become `review`.
+    #[orca(
+        description = "Also fail grabs SABnzbd has no queue or history record of, once older than `missing_after_days` and still Snatched in Mylar; others become `review`."
+    )]
     #[arg(long)]
     #[serde(default)]
     pub include_missing: bool,
-    /// Days a grab must be past before `include_missing` may call it dead; set it above SABnzbd's history retention.
+    #[orca(
+        description = "Days a grab must be past before `include_missing` may call it dead; set it above SABnzbd's history retention."
+    )]
     #[arg(long, default_value_t = reconcile::DEFAULT_MISSING_AFTER_DAYS)]
     #[serde(default = "default_missing_after_days")]
     pub missing_after_days: u32,
@@ -119,8 +135,9 @@ fn default_missing_after_days() -> u32 {
     reconcile::DEFAULT_MISSING_AFTER_DAYS
 }
 
-/// Fail each stuck Snatched grab SABnzbd reports failed, so Mylar skips that release; completed ones are listed for `mylar3.backlog.process`.
 #[orca_tool(
+    id = "01a267e5-fd35-7e61-a06a-b5603bf50a35",
+    description = "Fail each stuck Snatched grab SABnzbd reports failed, so Mylar skips that release; completed ones are listed for `mylar3.backlog.process`.",
     domain = "mylar3",
     verb = "snatched.resolve",
     role = "admin",
@@ -143,18 +160,18 @@ async fn mylar3_snatched_resolve(args: ResolveArgs, ctx: &ToolCtx) -> Result<Res
 
 #[orca_struct(args)]
 pub struct LogsArgs {
-    /// Registered mylar3 endpoint name.
+    #[orca(description = "Registered mylar3 endpoint name.")]
     #[arg(long)]
     pub name: String,
-    /// Case-insensitive substring a line must contain.
+    #[orca(description = "Case-insensitive substring a line must contain.")]
     #[arg(long)]
     #[serde(default)]
     pub grep: Option<String>,
-    /// Newest lines to return, at most 2500.
+    #[orca(description = "Newest lines to return, at most 2500.")]
     #[arg(long, default_value_t = logs::DEFAULT_LINES)]
     #[serde(default = "default_log_lines")]
     pub lines: usize,
-    /// Newest matching lines to skip, for paging back through the log.
+    #[orca(description = "Newest matching lines to skip, for paging back through the log.")]
     #[arg(long, default_value_t = 0)]
     #[serde(default)]
     pub offset: usize,
@@ -164,8 +181,13 @@ fn default_log_lines() -> usize {
     logs::DEFAULT_LINES
 }
 
-/// Tail Mylar's log. Reads the web log table, since the API's getLogs is always empty on v0.11.
-#[orca_tool(domain = "mylar3", verb = "logs", role = "read")]
+#[orca_tool(
+    id = "01a267e5-fd35-7b1c-b8c7-c8b67b847d79",
+    domain = "mylar3",
+    verb = "logs",
+    role = "read",
+    description = "Tail Mylar's log. Reads the web log table, since the API's getLogs is always empty on v0.11."
+)]
 async fn mylar3_logs(args: LogsArgs, _ctx: &ToolCtx) -> Result<LogsReport> {
     let m = connect(&args.name).await?;
     logs::logs(
@@ -180,49 +202,60 @@ async fn mylar3_logs(args: LogsArgs, _ctx: &ToolCtx) -> Result<LogsReport> {
 
 #[orca_struct(args)]
 pub struct ConfigureArgs {
-    /// Registered mylar3 endpoint name.
+    #[orca(description = "Registered mylar3 endpoint name.")]
     #[arg(long)]
     pub name: String,
-    /// Days of usenet retention advertised to indexers (newznab `maxage`); omitted, raises it to reach the oldest Wanted issue, at least 6000.
+    #[orca(
+        description = "Days of usenet retention advertised to indexers (newznab `maxage`); omitted, raises it to reach the oldest Wanted issue, at least 6000."
+    )]
     #[arg(long)]
     #[serde(default)]
     pub usenet_retention: Option<u32>,
-    /// Torrent downloader to configure: qbittorrent, deluge (needs a username), transmission, rtorrent, utorrent or watchdir (no credentials).
+    #[orca(
+        description = "Torrent downloader to configure: qbittorrent, deluge (needs a username), transmission, rtorrent, utorrent or watchdir (no credentials)."
+    )]
     #[arg(long)]
     #[serde(default)]
     pub torrent_client: Option<String>,
-    /// Torrent client base URL as Mylar reaches it, e.g. `http://10.0.0.16:8080`.
+    #[orca(
+        description = "Torrent client base URL as Mylar reaches it, e.g. `http://10.0.0.16:8080`."
+    )]
     #[arg(long)]
     #[serde(default)]
     pub torrent_url: Option<String>,
-    /// Torrent client username.
+    #[orca(description = "Torrent client username.")]
     #[arg(long)]
     #[serde(default)]
     pub torrent_username: Option<String>,
-    /// orca secret holding the torrent client password, not read on a dry run; defaults to `mylar3.torrent_password`.
+    #[orca(
+        description = "orca secret holding the torrent client password, not read on a dry run; defaults to `mylar3.torrent_password`."
+    )]
     #[arg(long)]
     #[serde(default)]
     pub torrent_password_secret: Option<String>,
-    /// Category or label Mylar files torrents under; defaults to `comics`.
+    #[orca(description = "Category or label Mylar files torrents under; defaults to `comics`.")]
     #[arg(long)]
     #[serde(default)]
     pub torrent_category: Option<String>,
-    /// Folder the torrent client saves into, as the client sees it.
+    #[orca(description = "Folder the torrent client saves into, as the client sees it.")]
     #[arg(long)]
     #[serde(default)]
     pub torrent_directory: Option<String>,
-    /// Turn Mylar's failed download handling on or off; on, its search skips releases marked failed.
+    #[orca(
+        description = "Turn Mylar's failed download handling on or off; on, its search skips releases marked failed."
+    )]
     #[arg(long)]
     #[serde(default)]
     pub failed_download_handling: Option<bool>,
-    /// Turn automatic re-search after a failed download on or off.
+    #[orca(description = "Turn automatic re-search after a failed download on or off.")]
     #[arg(long)]
     #[serde(default)]
     pub failed_auto: Option<bool>,
 }
 
-/// Fix settings drift through Mylar's web settings form.
 #[orca_tool(
+    id = "01a267e5-fd35-7c28-b75b-8a765d08e9f3",
+    description = "Fix settings drift through Mylar's web settings form.",
     domain = "mylar3",
     verb = "configure",
     role = "admin",
@@ -330,21 +363,25 @@ fn torrent_client(
 
 #[orca_struct(args)]
 pub struct BacklogArgs {
-    /// Registered mylar3 endpoint name.
+    #[orca(description = "Registered mylar3 endpoint name.")]
     #[arg(long)]
     pub name: String,
-    /// Completed-downloads folder as Mylar's container sees it, e.g. `/downloads/completed/comics`.
+    #[orca(
+        description = "Completed-downloads folder as Mylar's container sees it, e.g. `/downloads/completed/comics`."
+    )]
     #[arg(long)]
     pub folder: String,
-    /// Threshold for the stuck-at-Snatched count reported alongside.
+    #[orca(description = "Threshold for the stuck-at-Snatched count reported alongside.")]
     #[arg(long, default_value_t = DEFAULT_STUCK_HOURS)]
     #[serde(default = "default_stuck_hours")]
     pub stuck_hours: u32,
 }
 
 #[orca_tool(
+    id = "01a267e5-fd35-7d58-ae82-302ca1243850",
     domain = "mylar3",
     verb = "backlog.process",
+    description = "Ask Mylar to post-process a completed-downloads folder, confined to its SABnzbd or check folder.",
     role = "admin",
     execute_gated = false,
     dry_run_aware = true
@@ -365,29 +402,34 @@ async fn mylar3_backlog_process(args: BacklogArgs, ctx: &ToolCtx) -> Result<Back
 
 #[orca_struct(args)]
 pub struct IssueArgs {
-    /// Registered mylar3 endpoint name.
+    #[orca(description = "Registered mylar3 endpoint name.")]
     #[arg(long)]
     pub name: String,
-    /// Mylar IssueID; or give `series` and `issue_number`.
+    #[orca(description = "Mylar IssueID; or give `series` and `issue_number`.")]
     #[arg(long)]
     #[serde(default)]
     pub issue_id: Option<String>,
-    /// Watchlist series name (exact, case-insensitive) or ComicID.
+    #[orca(description = "Watchlist series name (exact, case-insensitive) or ComicID.")]
     #[arg(long)]
     #[serde(default)]
     pub series: Option<String>,
-    /// Issue number within `series`, e.g. `12`; for an annual, its number among the annuals.
+    #[orca(
+        description = "Issue number within `series`, e.g. `12`; for an annual, its number among the annuals."
+    )]
     #[arg(long)]
     #[serde(default)]
     pub issue_number: Option<String>,
-    /// Address the series' annual numbered `issue_number` instead of the regular issue.
+    #[orca(
+        description = "Address the series' annual numbered `issue_number` instead of the regular issue."
+    )]
     #[arg(long)]
     #[serde(default)]
     pub annual: bool,
 }
 
-/// Mark an issue Wanted and request a search for it; a story-arc issue id (`StoryArcID_IssueArcID`) also needs `series` and `issue_number` as listed in the arc.
 #[orca_tool(
+    id = "01a267e5-fd35-74d5-acea-f8b9a772d7ed",
+    description = "Mark an issue Wanted and request a search for it; a story-arc issue id (`StoryArcID_IssueArcID`) also needs `series` and `issue_number` as listed in the arc.",
     domain = "mylar3",
     verb = "issue.queue",
     role = "admin",
@@ -407,8 +449,9 @@ async fn mylar3_issue_queue(args: IssueArgs, ctx: &ToolCtx) -> Result<QueueRepor
     issues::queue(&args.name, &m, target).await
 }
 
-/// Fail an issue's Snatched release so Mylar's search skips it; the issue stays Failed, and with `failed_auto` Mylar requests a search skipping that release.
 #[orca_tool(
+    id = "01a267e5-fd35-71bf-9d42-ea08c1e1f3f3",
+    description = "Fail an issue's Snatched release so Mylar's search skips it; the issue stays Failed, and with `failed_auto` Mylar requests a search skipping that release.",
     domain = "mylar3",
     verb = "issue.fail",
     role = "admin",
@@ -430,14 +473,14 @@ async fn mylar3_issue_fail(args: IssueArgs, ctx: &ToolCtx) -> Result<FailReport>
 
 #[orca_struct(args)]
 pub struct WantedArgs {
-    /// Registered mylar3 endpoint name.
+    #[orca(description = "Registered mylar3 endpoint name.")]
     #[arg(long)]
     pub name: String,
-    /// Wanted issues to skip.
+    #[orca(description = "Wanted issues to skip.")]
     #[arg(long, default_value_t = 0)]
     #[serde(default)]
     pub offset: usize,
-    /// Wanted issues to return, at most 1000.
+    #[orca(description = "Wanted issues to return, at most 1000.")]
     #[arg(long, default_value_t = issues::DEFAULT_LIMIT)]
     #[serde(default = "default_wanted_limit")]
     pub limit: usize,
@@ -447,8 +490,13 @@ fn default_wanted_limit() -> usize {
     issues::DEFAULT_LIMIT
 }
 
-/// List the issues and annuals Mylar has marked Wanted.
-#[orca_tool(domain = "mylar3", verb = "wanted.list", role = "read")]
+#[orca_tool(
+    id = "01a267e5-fd35-7ca5-b975-8d3b47eb9722",
+    domain = "mylar3",
+    verb = "wanted.list",
+    role = "read",
+    description = "List the issues and annuals Mylar has marked Wanted."
+)]
 async fn mylar3_wanted_list(args: WantedArgs, _ctx: &ToolCtx) -> Result<WantedReport> {
     let m = connect(&args.name).await?;
     issues::wanted(&args.name, &m, args.offset, args.limit).await
@@ -456,17 +504,24 @@ async fn mylar3_wanted_list(args: WantedArgs, _ctx: &ToolCtx) -> Result<WantedRe
 
 #[orca_struct(args)]
 pub struct AuditArgs {
-    /// Registered mylar3 endpoint name.
+    #[orca(description = "Registered mylar3 endpoint name.")]
     #[arg(long)]
     pub name: String,
-    /// Watchlist series name (exact, case-insensitive) or ComicID; omitted, every series.
+    #[orca(
+        description = "Watchlist series name (exact, case-insensitive) or ComicID; omitted, every series."
+    )]
     #[arg(long)]
     #[serde(default)]
     pub series: Option<String>,
 }
 
-/// Report each watchlist series' missing issues (not Downloaded/Archived/Snatched/Ignored), Snatched in-flight and Ignored issues apart, and gaps in its issue numbering; its annuals get the same treatment in a separate section, without gaps.
-#[orca_tool(domain = "mylar3", verb = "series.audit", role = "read")]
+#[orca_tool(
+    id = "01a267e5-fd35-7511-9d4c-ac3080146054",
+    domain = "mylar3",
+    verb = "series.audit",
+    role = "read",
+    description = "Report each watchlist series' missing issues (not Downloaded/Archived/Snatched/Ignored), Snatched in-flight and Ignored issues apart, and gaps in its issue numbering; its annuals get the same treatment in a separate section, without gaps."
+)]
 async fn mylar3_series_audit(args: AuditArgs, _ctx: &ToolCtx) -> Result<AuditReport> {
     let m = connect(&args.name).await?;
     series::audit(&args.name, &m, args.series.as_deref()).await
@@ -474,38 +529,44 @@ async fn mylar3_series_audit(args: AuditArgs, _ctx: &ToolCtx) -> Result<AuditRep
 
 #[orca_struct(args)]
 pub struct SeriesWantArgs {
-    /// Registered mylar3 endpoint name.
+    #[orca(description = "Registered mylar3 endpoint name.")]
     #[arg(long)]
     pub name: String,
-    /// Watchlist series name (exact, case-insensitive) or ComicID; or give `all`.
+    #[orca(
+        description = "Watchlist series name (exact, case-insensitive) or ComicID; or give `all`."
+    )]
     #[arg(long)]
     #[serde(default)]
     pub series: Option<String>,
-    /// Every watchlist series.
+    #[orca(description = "Every watchlist series.")]
     #[arg(long)]
     #[serde(default)]
     pub all: bool,
-    /// Lowest issue number to queue, inclusive; any range leaves annuals out.
+    #[orca(description = "Lowest issue number to queue, inclusive; any range leaves annuals out.")]
     #[arg(long)]
     #[serde(default)]
     pub from: Option<String>,
-    /// Highest issue number to queue, inclusive.
+    #[orca(description = "Highest issue number to queue, inclusive.")]
     #[arg(long)]
     #[serde(default)]
     pub to: Option<String>,
-    /// Also re-queue Snatched issues and annuals, which may still be downloading.
+    #[orca(
+        description = "Also re-queue Snatched issues and annuals, which may still be downloading."
+    )]
     #[arg(long)]
     #[serde(default)]
     pub include_snatched: bool,
-    /// Also re-queue issues and annuals marked Ignored.
+    #[orca(description = "Also re-queue issues and annuals marked Ignored.")]
     #[arg(long)]
     #[serde(default)]
     pub include_ignored: bool,
-    /// Issues and annuals to queue this run, each one an indexer search; rerun to queue the `remaining`.
+    #[orca(
+        description = "Issues and annuals to queue this run, each one an indexer search; rerun to queue the `remaining`."
+    )]
     #[arg(long, default_value_t = default_want_limit())]
     #[serde(default = "default_want_limit")]
     pub limit: usize,
-    /// Milliseconds to wait between searches (minimum 500).
+    #[orca(description = "Milliseconds to wait between searches (minimum 500).")]
     #[arg(long, default_value_t = default_want_pace_ms())]
     #[serde(default = "default_want_pace_ms")]
     pub pace_ms: u64,
@@ -513,16 +574,21 @@ pub struct SeriesWantArgs {
 
 #[orca_struct(args)]
 pub struct SeriesSearchArgs {
-    /// Registered mylar3 endpoint name.
+    #[orca(description = "Registered mylar3 endpoint name.")]
     #[arg(long)]
     pub name: String,
-    /// Series name to look up on ComicVine.
+    #[orca(description = "Series name to look up on ComicVine.")]
     #[arg(long)]
     pub query: String,
 }
 
-/// Search ComicVine through Mylar for series to add, with each candidate's ComicVine id.
-#[orca_tool(domain = "mylar3", verb = "series.search", role = "read")]
+#[orca_tool(
+    id = "01a267e5-fd35-79a4-8436-5976807bc132",
+    domain = "mylar3",
+    verb = "series.search",
+    role = "read",
+    description = "Search ComicVine through Mylar for series to add, with each candidate's ComicVine id."
+)]
 async fn mylar3_series_search(args: SeriesSearchArgs, _ctx: &ToolCtx) -> Result<SearchReport> {
     let m = connect(&args.name).await?;
     watchlist::search(&args.name, &m, &args.query).await
@@ -530,37 +596,47 @@ async fn mylar3_series_search(args: SeriesSearchArgs, _ctx: &ToolCtx) -> Result<
 
 #[orca_struct(args)]
 pub struct SeriesAddArgs {
-    /// Registered mylar3 endpoint name.
+    #[orca(description = "Registered mylar3 endpoint name.")]
     #[arg(long)]
     pub name: String,
-    /// ComicVine volume ids (`12345`, `4050-12345`, or a ComicVine volume URL, scheme optional), repeated or comma-separated.
+    #[orca(
+        description = "ComicVine volume ids (`12345`, `4050-12345`, or a ComicVine volume URL, scheme optional), repeated or comma-separated."
+    )]
     #[arg(long = "id", required = true, num_args = 1..)]
     pub ids: Vec<String>,
-    /// Queue each added series' Wanted, Skipped and Failed issues for search (Snatched and Ignored only with `--include-snatched`/`--include-ignored`), capped by `--limit` and paced by `--pace-ms`.
+    #[orca(
+        description = "Queue each added series' Wanted, Skipped and Failed issues for search (Snatched and Ignored only with `--include-snatched`/`--include-ignored`), capped by `--limit` and paced by `--pace-ms`."
+    )]
     #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
     #[serde(default = "default_true")]
     pub want: bool,
-    /// Issues to queue this run across all ids, each one an indexer search; rerun to queue the `remaining`.
+    #[orca(
+        description = "Issues to queue this run across all ids, each one an indexer search; rerun to queue the `remaining`."
+    )]
     #[arg(long, default_value_t = default_want_limit())]
     #[serde(default = "default_want_limit")]
     pub limit: usize,
-    /// Milliseconds to wait between searches (minimum 500).
+    #[orca(description = "Milliseconds to wait between searches (minimum 500).")]
     #[arg(long, default_value_t = default_want_pace_ms())]
     #[serde(default = "default_want_pace_ms")]
     pub pace_ms: u64,
-    /// Also re-queue Snatched issues, which may still be downloading.
+    #[orca(description = "Also re-queue Snatched issues, which may still be downloading.")]
     #[arg(long)]
     #[serde(default)]
     pub include_snatched: bool,
-    /// Also re-queue issues marked Ignored.
+    #[orca(description = "Also re-queue issues marked Ignored.")]
     #[arg(long)]
     #[serde(default)]
     pub include_ignored: bool,
-    /// New (not yet listed) series to add this run; extra new ids are reported `pending` for a re-run.
+    #[orca(
+        description = "New (not yet listed) series to add this run; extra new ids are reported `pending` for a re-run."
+    )]
     #[arg(long, default_value_t = default_max_new())]
     #[serde(default = "default_max_new")]
     pub max_new: usize,
-    /// Seconds this run may spend waiting on imports and searches (default 1200, at most 3000); ids left when it is reached are reported `pending`.
+    #[orca(
+        description = "Seconds this run may spend waiting on imports and searches (default 1200, at most 3000); ids left when it is reached are reported `pending`."
+    )]
     #[arg(long, default_value_t = watchlist::DEFAULT_DEADLINE_SECS)]
     #[serde(default = "default_deadline_secs")]
     pub deadline_secs: u64,
@@ -598,8 +674,9 @@ fn want_budget(limit: usize, pace_ms: u64) -> Result<media::Budget> {
     Ok(media::Budget::new(limit, &policy)?)
 }
 
-/// Add series to Mylar's watchlist by ComicVine id, skipping ones already on it, then want their issues; series loaded below ComicVine's issue count report a `shortfall`, series errors and refused issues are counted apart, and work cut off by `max_new`, the search limit or the run deadline is reported `pending` for a re-run.
 #[orca_tool(
+    id = "01a267e5-fd35-769d-b9e7-7fe74df859cb",
+    description = "Add series to Mylar's watchlist by ComicVine id, skipping ones already on it, then want their issues; series loaded below ComicVine's issue count report a `shortfall`, series errors and refused issues are counted apart, and work cut off by `max_new`, the search limit or the run deadline is reported `pending` for a re-run.",
     domain = "mylar3",
     verb = "series.add",
     role = "admin",
@@ -627,8 +704,9 @@ async fn mylar3_series_add(args: SeriesAddArgs, ctx: &ToolCtx) -> Result<AddRepo
     .await
 }
 
-/// Mark the issues and annuals of a series (or all series) not Downloaded/Archived/Snatched/Ignored Wanted and request a search for each; a `from`/`to` range selects issues only and leaves annuals out, counted in `annuals_excluded`.
 #[orca_tool(
+    id = "01a267e5-fd35-70f6-a67c-da855f71b15f",
+    description = "Mark the issues and annuals of a series (or all series) not Downloaded/Archived/Snatched/Ignored Wanted and request a search for each; a `from`/`to` range selects issues only and leaves annuals out, counted in `annuals_excluded`.",
     domain = "mylar3",
     verb = "series.want",
     role = "admin",

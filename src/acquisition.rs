@@ -580,13 +580,13 @@ pub struct ClientDiff {
     pub ignored: Vec<String>,
 }
 
-/// [`ClientDiff::report`]'s output, secret values withheld.
 #[orca_struct]
+#[orca(description = "[`ClientDiff::report`]'s output, secret values withheld.")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientReport {
-    /// Changes that set a value.
+    #[orca(description = "Changes that set a value.")]
     pub changes: Vec<SettingChange>,
-    /// Changes that unset a value Mylar reads as set now.
+    #[orca(description = "Changes that unset a value Mylar reads as set now.")]
     pub clears: Vec<SettingChange>,
 }
 
