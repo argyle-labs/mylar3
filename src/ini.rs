@@ -153,7 +153,7 @@ fn apply(text: &str, e: &Edit) -> String {
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
     let value = e.value.replace('%', "%%");
     let found = entries(&lines);
-    let in_section: Vec<&Entry> = found
+    let in_section: Vec<&Entry<'_>> = found
         .iter()
         .filter(|en| en.section == Some(e.section.as_str()))
         .collect();

@@ -616,7 +616,7 @@ fn not_sab_grab(provider: Option<&str>) -> bool {
     })
 }
 
-fn classify(s: &Snatch, grabs: usize, index: &SlotIndex, category: &str) -> ReconciledSnatch {
+fn classify(s: &Snatch, grabs: usize, index: &SlotIndex<'_>, category: &str) -> ReconciledSnatch {
     let nzo_id = s
         .hash
         .clone()
