@@ -1,17 +1,23 @@
 #!/usr/bin/env bash
-# Search Mylar's Wanted issues one at a time through orca, with long gaps so
-# indexers never see a burst. Failed-download handling is switched off only
-# while a single issue is being searched, and is always switched back on.
-#
-#   fetch-missing.sh [-s SERIES]... [-g GAP_SECS] [-t GRAB_TIMEOUT_SECS] [-r] [-n]
-#     -s  only this series (exact name, repeatable); default: every Wanted issue
-#     -g  pause between issues (default 600)
-#     -t  how long to wait for one issue to leave Wanted (default 600)
-#     -r  retry releases Mylar marked failed (toggles failed_download_handling)
-#     -n  dry run: list what would be searched
-#     -m  stop after this many seconds (default 259200 = 3 days)
-#   FETCH_DEADLINE (epoch secs), if set, is a hard stop that survives restarts.
 set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Search Mylar's Wanted issues one at a time through orca, with long gaps so
+indexers never see a burst. Failed-download handling is switched off only
+while a single issue is being searched, and is always switched back on.
+
+  fetch-missing.sh [-s SERIES]... [-g GAP_SECS] [-t GRAB_TIMEOUT_SECS] [-r] [-n]
+    -s  only this series (exact name, repeatable); default: every Wanted issue
+    -g  pause between issues (default 600)
+    -t  how long to wait for one issue to leave Wanted (default 600)
+    -r  retry releases Mylar marked failed (toggles failed_download_handling)
+    -n  dry run: list what would be searched
+    -m  stop after this many seconds (default 259200 = 3 days)
+  FETCH_DEADLINE (epoch secs), if set, is a hard stop that survives restarts.
+EOF
+}
+
 
 endpoint=mylar3
 gap=600
@@ -28,7 +34,7 @@ while getopts "s:g:t:rnm:" o; do
     r) retry_failed=1 ;;
     n) dry=1 ;;
     m) max_secs=$OPTARG ;;
-    *) sed -n '2,14p' "$0"; exit 2 ;;
+    *) usage; exit 2 ;;
   esac
 done
 

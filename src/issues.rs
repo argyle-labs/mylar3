@@ -1,23 +1,21 @@
 use plugin_toolkit::prelude::*;
 
-use crate::api::{ArcIssue, IssueState, Mylar, Series, Snatch, Wanted};
+use crate::api::{ArcIssue, ArcQueue, IssueState, Mylar, Series, Snatch, Wanted};
 
-pub const DEFAULT_LIMIT: usize = 200;
-pub const MAX_LIMIT: usize = 1000;
+pub(crate) const DEFAULT_LIMIT: usize = 200;
+pub(crate) const MAX_LIMIT: usize = 1000;
 
 const HAVE: &[&str] = &["Downloaded", "Archived"];
-pub const SNATCHED: &str = "Snatched";
-pub const IGNORED: &str = "Ignored";
+pub(crate) const SNATCHED: &str = "Snatched";
+pub(crate) const IGNORED: &str = "Ignored";
 
-/// Which non-missing statuses a want run also re-queues.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct IssueInclude {
-    pub snatched: bool,
-    pub ignored: bool,
+pub(crate) struct IssueInclude {
+    pub(crate) snatched: bool,
+    pub(crate) ignored: bool,
 }
 
-/// Snatched may still be downloading and Ignored was set by the user, so both are opt-in.
-pub fn wantable(status: Option<&str>, include: IssueInclude) -> bool {
+pub(crate) fn wantable(status: Option<&str>, include: IssueInclude) -> bool {
     match status.map(str::trim).unwrap_or_default() {
         SNATCHED => include.snatched,
         IGNORED => include.ignored,
@@ -30,79 +28,83 @@ const MAYBE_APPLIED: &str = "the write may already have been applied; check stat
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueueReport {
-    pub name: String,
-    pub issue_id: String,
-    pub comic_id: Option<String>,
-    pub issue_number: Option<String>,
-    pub annual: bool,
-    /// Story arc the issue was queued through, for a reading-list issue off the watchlist.
-    pub story_arc: Option<String>,
-    /// Status before queueing; known only when resolved by series.
-    pub previous_status: Option<String>,
-    /// Mylar marked the issue Wanted and a search was requested.
-    pub search_requested: bool,
+    pub(crate) name: String,
+    pub(crate) issue_id: String,
+    pub(crate) comic_id: Option<String>,
+    pub(crate) issue_number: Option<String>,
+    pub(crate) annual: bool,
+    #[orca(
+        description = "Story arc the issue was queued through, for a reading-list issue off the watchlist."
+    )]
+    pub(crate) story_arc: Option<String>,
+    #[orca(description = "Status before queueing; known only when resolved by series.")]
+    pub(crate) previous_status: Option<String>,
+    #[orca(description = "Mylar marked the issue Wanted and a search was requested.")]
+    pub(crate) search_requested: bool,
 }
 
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FailReport {
-    pub name: String,
-    pub issue_id: String,
-    pub comic_id: String,
-    /// Provider of the newest Snatched grab, now on Mylar's failed list.
-    pub provider: Option<String>,
-    /// Issue status re-read after the fail.
-    pub status_after: Option<String>,
-    /// `failed_auto` is on, so Mylar requested a search skipping the failed release.
-    pub search_requested: bool,
+    pub(crate) name: String,
+    pub(crate) issue_id: String,
+    pub(crate) comic_id: String,
+    #[orca(description = "Provider of the newest Snatched grab, now on Mylar's failed list.")]
+    pub(crate) provider: Option<String>,
+    #[orca(description = "Issue status re-read after the fail.")]
+    pub(crate) status_after: Option<String>,
+    #[orca(
+        description = "`failed_auto` is on, so Mylar requested a search skipping the failed release."
+    )]
+    pub(crate) search_requested: bool,
 }
 
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WantedEntry {
-    pub comic_id: Option<String>,
-    pub issue_id: Option<String>,
-    pub series: Option<String>,
-    pub issue_number: Option<String>,
-    pub release_date: Option<String>,
-    pub annual: bool,
+pub(crate) struct WantedEntry {
+    pub(crate) comic_id: Option<String>,
+    pub(crate) issue_id: Option<String>,
+    pub(crate) series: Option<String>,
+    pub(crate) issue_number: Option<String>,
+    pub(crate) release_date: Option<String>,
+    pub(crate) annual: bool,
 }
 
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WantedReport {
-    pub name: String,
-    pub total: usize,
-    pub offset: usize,
-    pub limit: usize,
-    pub issues: Vec<WantedEntry>,
+    pub(crate) name: String,
+    pub(crate) total: usize,
+    pub(crate) offset: usize,
+    pub(crate) limit: usize,
+    pub(crate) issues: Vec<WantedEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Resolved {
-    pub issue_id: String,
-    pub comic_id: Option<String>,
-    pub series_name: Option<String>,
-    pub number: Option<String>,
-    pub status: Option<String>,
-    pub annual: bool,
-    pub story_arc: Option<ArcTarget>,
+pub(crate) struct Resolved {
+    pub(crate) issue_id: String,
+    pub(crate) comic_id: Option<String>,
+    pub(crate) series_name: Option<String>,
+    pub(crate) number: Option<String>,
+    pub(crate) status: Option<String>,
+    pub(crate) annual: bool,
+    pub(crate) story_arc: Option<ArcTarget>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ArcTarget {
-    pub name: String,
-    pub year: String,
+pub(crate) struct ArcTarget {
+    pub(crate) name: String,
+    pub(crate) year: String,
 }
 
-pub fn story_arc_id(issue_id: &str) -> Option<&str> {
+pub(crate) fn story_arc_id(issue_id: &str) -> Option<&str> {
     match issue_id.split_once('_') {
         Some((arc, rest)) if !arc.is_empty() && !rest.is_empty() => Some(arc),
         _ => None,
     }
 }
 
-pub async fn resolve(
+pub(crate) async fn resolve(
     m: &Mylar,
     issue_id: Option<&str>,
     series: Option<&str>,
@@ -114,7 +116,7 @@ pub async fn resolve(
             bail!("an annual is addressed by series and issue_number; Mylar queues annuals by ComicID")
         }
         (Some(id), None, None) => Ok(Resolved {
-            issue_id: id.to_string(),
+            issue_id: id.to_owned(),
             comic_id: None,
             series_name: None,
             number: None,
@@ -128,7 +130,7 @@ pub async fn resolve(
             let row = match_arc_issue(&rows, series, number)
                 .ok_or_else(|| anyhow!("story arc {arc_id} has no issue '{series}' #{number}"))?;
             Ok(Resolved {
-                issue_id: id.to_string(),
+                issue_id: id.to_owned(),
                 comic_id: None,
                 series_name: row.comic_name.clone(),
                 number: row.issue_number.clone(),
@@ -144,16 +146,17 @@ pub async fn resolve(
                         .as_deref()
                         .and_then(|d| d.get(..4))
                         .unwrap_or_default()
-                        .to_string(),
+                        .to_owned(),
                 }),
             })
         }
         (None, Some(series), Some(number)) => {
             let comic_id = match_series(&m.index().await?, series)?;
             let comic = m.comic(&comic_id).await?;
-            let (list, kind) = match annual {
-                true => (&comic.annuals, "annual"),
-                false => (&comic.issues, "issue"),
+            let (list, kind) = if annual {
+                (&comic.annuals, "annual")
+            } else {
+                (&comic.issues, "issue")
             };
             let issue = match_issue(list, number)
                 .ok_or_else(|| anyhow!("series {comic_id} has no {kind} numbered '{number}'"))?;
@@ -174,14 +177,14 @@ pub async fn resolve(
     }
 }
 
-pub fn match_series(index: &[Series], series: &str) -> Result<String> {
+pub(crate) fn match_series(index: &[Series], series: &str) -> Result<String> {
     let want = series.trim();
     if let Some(id) = index
         .iter()
         .filter_map(|s| s.id.as_deref())
         .find(|id| *id == want)
     {
-        return Ok(id.to_string());
+        return Ok(id.to_owned());
     }
     let hits: Vec<&Series> = index
         .iter()
@@ -212,14 +215,14 @@ fn normalize(n: &str) -> String {
     let n = n.trim().to_ascii_lowercase();
     let stripped = n.trim_start_matches('0');
     match stripped.chars().next() {
-        Some(c) if c.is_ascii_digit() => stripped.to_string(),
+        Some(c) if c.is_ascii_digit() => stripped.to_owned(),
         Some('.') => format!("0{stripped}"),
-        None if !n.is_empty() => "0".to_string(),
+        None if !n.is_empty() => "0".to_owned(),
         _ => n,
     }
 }
 
-pub fn match_arc_issue<'a>(
+pub(crate) fn match_arc_issue<'a>(
     rows: &'a [ArcIssue],
     series: &str,
     number: &str,
@@ -233,7 +236,7 @@ pub fn match_arc_issue<'a>(
     })
 }
 
-pub fn match_issue<'a>(
+pub(crate) fn match_issue<'a>(
     issues: impl IntoIterator<Item = &'a IssueState>,
     number: &str,
 ) -> Option<&'a IssueState> {
@@ -243,19 +246,19 @@ pub fn match_issue<'a>(
         .find(|i| i.number.as_deref().map(normalize) == Some(want.clone()))
 }
 
-pub async fn queue(name: &str, m: &Mylar, target: Resolved) -> Result<QueueReport> {
+pub(crate) async fn queue(name: &str, m: &Mylar, target: Resolved) -> Result<QueueReport> {
     if let Some(arc) = &target.story_arc {
-        m.queue_arc_issue(
-            &target.issue_id,
-            &arc.name,
-            target.series_name.as_deref().unwrap_or_default(),
-            target.number.as_deref().unwrap_or_default(),
-            &arc.year,
-        )
+        m.queue_arc_issue(&ArcQueue {
+            issue_arc_id: &target.issue_id,
+            story_arc: &arc.name,
+            comic_name: target.series_name.as_deref().unwrap_or_default(),
+            number: target.number.as_deref().unwrap_or_default(),
+            year: &arc.year,
+        })
         .await
         .map_err(|e| anyhow!("{e:#}; {MAYBE_APPLIED}"))?;
         return Ok(QueueReport {
-            name: name.to_string(),
+            name: name.to_owned(),
             issue_id: target.issue_id,
             comic_id: None,
             issue_number: target.number,
@@ -288,7 +291,7 @@ pub async fn queue(name: &str, m: &Mylar, target: Resolved) -> Result<QueueRepor
     };
     sent.map_err(|e| anyhow!("{e:#}; {MAYBE_APPLIED}"))?;
     Ok(QueueReport {
-        name: name.to_string(),
+        name: name.to_owned(),
         issue_id: target.issue_id,
         comic_id: target.comic_id,
         issue_number: target.number,
@@ -299,7 +302,7 @@ pub async fn queue(name: &str, m: &Mylar, target: Resolved) -> Result<QueueRepor
     })
 }
 
-pub fn newest_snatch<'a>(history: &'a [Snatch], issue_id: &str) -> Option<&'a Snatch> {
+pub(crate) fn newest_snatch<'a>(history: &'a [Snatch], issue_id: &str) -> Option<&'a Snatch> {
     history
         .iter()
         .filter(|s| s.issue_id.as_deref() == Some(issue_id))
@@ -307,7 +310,7 @@ pub fn newest_snatch<'a>(history: &'a [Snatch], issue_id: &str) -> Option<&'a Sn
         .max_by(|a, b| a.date_added.cmp(&b.date_added))
 }
 
-pub async fn fail(name: &str, m: &Mylar, target: Resolved) -> Result<FailReport> {
+pub(crate) async fn fail(name: &str, m: &Mylar, target: Resolved) -> Result<FailReport> {
     if story_arc_id(&target.issue_id).is_some() {
         bail!(
             "{} is a story-arc issue id; Mylar's failed handling resolves watchlist issues only",
@@ -365,7 +368,7 @@ pub async fn fail(name: &str, m: &Mylar, target: Resolved) -> Result<FailReport>
         );
     }
     Ok(FailReport {
-        name: name.to_string(),
+        name: name.to_owned(),
         issue_id: target.issue_id,
         comic_id,
         provider: snatch.provider.clone(),
@@ -374,11 +377,16 @@ pub async fn fail(name: &str, m: &Mylar, target: Resolved) -> Result<FailReport>
     })
 }
 
-pub async fn wanted(name: &str, m: &Mylar, offset: usize, limit: usize) -> Result<WantedReport> {
+pub(crate) async fn wanted(
+    name: &str,
+    m: &Mylar,
+    offset: usize,
+    limit: usize,
+) -> Result<WantedReport> {
     Ok(build_wanted(name, m.wanted().await?, offset, limit))
 }
 
-pub fn build_wanted(name: &str, w: Wanted, offset: usize, limit: usize) -> WantedReport {
+pub(crate) fn build_wanted(name: &str, w: Wanted, offset: usize, limit: usize) -> WantedReport {
     let limit = limit.clamp(1, MAX_LIMIT);
     let all: Vec<WantedEntry> = w
         .issues
@@ -395,7 +403,7 @@ pub fn build_wanted(name: &str, w: Wanted, offset: usize, limit: usize) -> Wante
         })
         .collect();
     WantedReport {
-        name: name.to_string(),
+        name: name.to_owned(),
         total: all.len(),
         offset,
         limit,
@@ -408,22 +416,21 @@ mod tests {
     use super::*;
     use crate::mock::matchers::{method, path, query_param};
     use crate::mock::{Mock, MockServer, ResponseTemplate};
-    use plugin_toolkit::serde_json::{self, json};
+    use plugin_toolkit::serde_json::json;
 
     fn client(server: &MockServer) -> Mylar {
         Mylar::new(&server.uri(), "KEY", None)
     }
 
-    async fn api(server: &MockServer, cmd: &str, body: serde_json::Value) {
+    fn api(server: &MockServer, cmd: &str, body: impl Serialize + Send) {
         Mock::given(method("GET"))
             .and(path("/api"))
             .and(query_param("cmd", cmd))
             .respond_with(ResponseTemplate::new(200).set_body_json(body))
-            .mount(server)
-            .await;
+            .mount(server);
     }
 
-    async fn watchlist(server: &MockServer) {
+    fn watchlist(server: &MockServer) {
         api(
             server,
             "getIndex",
@@ -432,8 +439,7 @@ mod tests {
                 {"id": "200", "name": "Paper Girls"},
                 {"id": "300", "name": "Paper Girls"}
             ]}),
-        )
-        .await;
+        );
         Mock::given(method("GET"))
             .and(path("/api"))
             .and(query_param("cmd", "getComic"))
@@ -448,8 +454,7 @@ mod tests {
                     "annuals": [{"id": "9100", "number": "1", "status": "Skipped"}]
                 }
             })))
-            .mount(server)
-            .await;
+            .mount(server);
     }
 
     fn series(id: &str, name: &str) -> Series {
@@ -517,14 +522,14 @@ mod tests {
                 .unwrap_err()
                 .to_string();
             assert!(err.contains("series and issue_number"), "{err}");
-        })
+        });
     }
 
     #[test]
     fn resolve_by_series_and_number() {
         crate::mock::run(async {
-            let server = MockServer::start().await;
-            watchlist(&server).await;
+            let server = MockServer::start();
+            watchlist(&server);
             let m = client(&server);
             let r = resolve(&m, None, Some("Saga"), Some("012"), false)
                 .await
@@ -557,21 +562,20 @@ mod tests {
                 .unwrap_err()
                 .to_string();
             assert!(err.contains("pass the comic id"), "{err}");
-        })
+        });
     }
 
     #[test]
     fn queue_sends_queue_issue_and_checks_ok() {
         crate::mock::run(async {
-            let server = MockServer::start().await;
+            let server = MockServer::start();
             Mock::given(method("GET"))
                 .and(path("/api"))
                 .and(query_param("apikey", "KEY"))
                 .and(query_param("cmd", "queueIssue"))
                 .and(query_param("id", "9001"))
                 .respond_with(ResponseTemplate::new(200).set_body_string("OK"))
-                .mount(&server)
-                .await;
+                .mount(&server);
             let m = client(&server);
             let target = Resolved {
                 issue_id: "9001".into(),
@@ -585,13 +589,13 @@ mod tests {
             let r = queue("m", &m, target).await.unwrap();
             assert!(r.search_requested);
             assert_eq!(r.previous_status.as_deref(), Some("Skipped"));
-        })
+        });
     }
 
     #[test]
     fn queue_annual_uses_the_web_want_ann_route() {
         crate::mock::run(async {
-            let server = MockServer::start().await;
+            let server = MockServer::start();
             Mock::given(method("GET"))
                 .and(path("/queueit"))
                 .and(query_param("mode", "want_ann"))
@@ -600,8 +604,7 @@ mod tests {
                 .and(query_param("ComicIssue", "1"))
                 .and(query_param("ComicName", "Saga"))
                 .respond_with(ResponseTemplate::new(200))
-                .mount(&server)
-                .await;
+                .mount(&server);
             let target = Resolved {
                 issue_id: "9100".into(),
                 comic_id: Some("100".into()),
@@ -613,12 +616,12 @@ mod tests {
             };
             let r = queue("m", &client(&server), target).await.unwrap();
             assert!(r.annual && r.search_requested);
-            let reqs = server.received_requests().await.unwrap();
+            let reqs = server.received_requests();
             assert!(reqs.iter().all(|r| r.url.path() != "/api"));
-        })
+        });
     }
 
-    async fn arc(server: &MockServer) {
+    fn arc(server: &MockServer) {
         api(
             server,
             "getStoryArc",
@@ -628,8 +631,7 @@ mod tests {
                 {"StoryArc": "Secret Wars", "ComicName": "Saga", "IssueNumber": "1",
                  "IssueDate": "2012-03-01", "IssueID": "9001"}
             ]),
-        )
-        .await;
+        );
     }
 
     #[test]
@@ -643,8 +645,8 @@ mod tests {
     #[test]
     fn arc_issue_queues_through_the_readlist_route() {
         crate::mock::run(async {
-            let server = MockServer::start().await;
-            arc(&server).await;
+            let server = MockServer::start();
+            arc(&server);
             Mock::given(method("GET"))
                 .and(path("/queueit"))
                 .and(query_param("mode", "readlist"))
@@ -654,8 +656,7 @@ mod tests {
                 .and(query_param("ComicIssue", "152"))
                 .and(query_param("ComicYear", "1986"))
                 .respond_with(ResponseTemplate::new(200))
-                .mount(&server)
-                .await;
+                .mount(&server);
             let m = client(&server);
             let t = resolve(
                 &m,
@@ -676,7 +677,7 @@ mod tests {
             let r = queue("m", &m, t).await.unwrap();
             assert_eq!(r.story_arc.as_deref(), Some("Secret Wars"));
             assert!(r.search_requested && r.comic_id.is_none());
-            let reqs = server.received_requests().await.unwrap();
+            let reqs = server.received_requests();
             assert!(reqs
                 .iter()
                 .all(|r| r.url.query().is_none_or(|q| !q.contains("queueIssue"))));
@@ -685,13 +686,13 @@ mod tests {
                 .unwrap_err()
                 .to_string();
             assert!(err.contains("no issue 'Defenders' #9"), "{err}");
-        })
+        });
     }
 
     #[test]
     fn arc_issue_id_alone_is_refused_before_any_write() {
         crate::mock::run(async {
-            let server = MockServer::start().await;
+            let server = MockServer::start();
             let m = client(&server);
             let t = resolve(&m, Some("55688_2753"), None, None, false)
                 .await
@@ -700,8 +701,8 @@ mod tests {
             assert!(err.contains("story-arc issue id (arc 55688)"), "{err}");
             let err = fail("m", &m, t).await.unwrap_err().to_string();
             assert!(err.contains("watchlist issues only"), "{err}");
-            assert!(server.received_requests().await.unwrap().is_empty());
-        })
+            assert!(server.received_requests().is_empty());
+        });
     }
 
     #[test]
@@ -710,36 +711,34 @@ mod tests {
             let m = Mylar::new("http://127.0.0.1:1", "KEY", None);
             let err = queue("m", &m, target("1")).await.unwrap_err().to_string();
             assert!(err.contains("may already have been applied"), "{err}");
-        })
+        });
     }
 
     #[test]
     fn queue_surfaces_a_refusal() {
         crate::mock::run(async {
-            let server = MockServer::start().await;
+            let server = MockServer::start();
             api(
                 &server,
                 "queueIssue",
                 json!({"success": false, "error": {"code": 460, "message": "Missing parameter: id"}}),
-            )
-            .await;
+            );
             let err = client(&server)
                 .queue_issue("x")
                 .await
                 .unwrap_err()
                 .to_string();
             assert!(err.contains("Missing parameter: id"), "{err}");
-        })
+        });
     }
 
-    async fn config(server: &MockServer, handling: &str, auto: &str) {
+    fn config(server: &MockServer, handling: &str, auto: &str) {
         Mock::given(method("GET"))
             .and(path("/getConfig"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "aaData": [["FAILED_DOWNLOAD_HANDLING", handling], ["FAILED_AUTO", auto]]
             })))
-            .mount(server)
-            .await;
+            .mount(server);
     }
 
     fn target(id: &str) -> Resolved {
@@ -754,7 +753,7 @@ mod tests {
         }
     }
 
-    async fn snatched_twice(server: &MockServer) {
+    fn snatched_twice(server: &MockServer) {
         api(
             server,
             "getHistory",
@@ -764,18 +763,16 @@ mod tests {
                 {"IssueID": "9012", "ComicID": "100", "Status": "Snatched",
                  "Provider": "nzbgeek", "DateAdded": "2026-10-02 10:00:00"}
             ]}),
-        )
-        .await;
+        );
         Mock::given(method("GET"))
             .and(path("/failed_handling"))
             .and(query_param("ComicID", "100"))
             .and(query_param("IssueID", "9012"))
             .respond_with(ResponseTemplate::new(200))
-            .mount(server)
-            .await;
+            .mount(server);
     }
 
-    async fn issue_status(server: &MockServer, status: &str) {
+    fn issue_status(server: &MockServer, status: &str) {
         api(
             server,
             "getComic",
@@ -784,23 +781,22 @@ mod tests {
                 "issues": [{"id": "9012", "number": "12", "status": status}],
                 "annuals": []
             }}),
-        )
-        .await;
+        );
     }
 
     #[test]
     fn fail_errors_when_the_issue_is_unchanged() {
         crate::mock::run(async {
-            let server = MockServer::start().await;
-            config(&server, "True", "True").await;
-            snatched_twice(&server).await;
-            issue_status(&server, "Snatched").await;
+            let server = MockServer::start();
+            config(&server, "True", "True");
+            snatched_twice(&server);
+            issue_status(&server, "Snatched");
             let err = fail("m", &client(&server), target("9012"))
                 .await
                 .unwrap_err()
                 .to_string();
             assert!(err.contains("still Snatched by the same grab"), "{err}");
-        })
+        });
     }
 
     #[test]
@@ -811,82 +807,80 @@ mod tests {
             t.annual = true;
             let err = fail("m", &m, t).await.unwrap_err().to_string();
             assert!(err.contains("annual"), "{err}");
-        })
+        });
     }
 
     #[test]
     fn fail_blocklists_the_snatched_release() {
         crate::mock::run(async {
-            let server = MockServer::start().await;
-            config(&server, "True", "True").await;
-            snatched_twice(&server).await;
-            issue_status(&server, "Failed").await;
+            let server = MockServer::start();
+            config(&server, "True", "True");
+            snatched_twice(&server);
+            issue_status(&server, "Failed");
             let r = fail("m", &client(&server), target("9012")).await.unwrap();
             assert_eq!(r.comic_id, "100");
             assert_eq!(r.provider.as_deref(), Some("nzbgeek"));
             assert_eq!(r.status_after.as_deref(), Some("Failed"));
             assert!(r.search_requested);
-        })
+        });
     }
 
     #[test]
     fn fail_refuses_without_failed_download_handling() {
         crate::mock::run(async {
-            let server = MockServer::start().await;
-            config(&server, "False", "True").await;
+            let server = MockServer::start();
+            config(&server, "False", "True");
             let err = fail("m", &client(&server), target("9012"))
                 .await
                 .unwrap_err()
                 .to_string();
             assert!(err.contains("failed_download_handling off"), "{err}");
-        })
+        });
     }
 
     #[test]
     fn fail_refuses_an_issue_without_a_snatch() {
         crate::mock::run(async {
-            let server = MockServer::start().await;
-            config(&server, "True", "False").await;
+            let server = MockServer::start();
+            config(&server, "True", "False");
             api(
                 &server,
                 "getHistory",
                 json!({"success": true, "data": [
                     {"IssueID": "9012", "ComicID": "100", "Status": "Post-Processed"}
                 ]}),
-            )
-            .await;
+            );
             let err = fail("m", &client(&server), target("9012"))
                 .await
                 .unwrap_err()
                 .to_string();
             assert!(err.contains("no Snatched grab"), "{err}");
-            let reqs = server.received_requests().await.unwrap();
+            let reqs = server.received_requests();
             assert!(reqs.iter().all(|r| r.url.path() != "/failed_handling"));
-        })
+        });
     }
 
     #[test]
     fn failed_handling_names_forms_login() {
         crate::mock::run(async {
-            let server = MockServer::start().await;
+            let server = MockServer::start();
             Mock::given(method("GET"))
                 .and(path("/failed_handling"))
                 .respond_with(ResponseTemplate::new(200).set_body_string("<html>login</html>"))
-                .mount(&server)
-                .await;
+                .mount(&server);
             let err = client(&server)
                 .failed_handling("1", "2")
                 .await
                 .unwrap_err()
                 .to_string();
             assert!(err.contains("forms login"), "{err}");
-        })
+        });
     }
 
     #[test]
     fn wanted_lists_issues_then_annuals_paged() {
         crate::mock::run(async {
-            let server = MockServer::start().await;
+            let server = MockServer::start();
             api(
                 &server,
                 "getWanted",
@@ -897,13 +891,12 @@ mod tests {
                     ],
                     "annuals": [{"ComicName": "Saga Annual", "Issue_Number": "1", "IssueID": "9100"}]
                 }),
-            )
-            .await;
+            );
             let r = wanted("m", &client(&server), 1, 5).await.unwrap();
             assert_eq!(r.total, 3);
             assert_eq!(r.issues.len(), 2);
             assert_eq!(r.issues[0].issue_id.as_deref(), Some("9002"));
             assert!(r.issues[1].annual);
-        })
+        });
     }
 }

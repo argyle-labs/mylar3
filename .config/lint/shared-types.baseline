@@ -1,6 +1,5 @@
 Candidate: mylar3 orca:orca-system
 ConfigureArgs: mylar3 orca:orca-service
-Entry: mylar3 orca:orca-deploy-target orca:orca-plugin-toolkit orca:orca-utils
 Inputs: mylar3 orca:orca-system
 LogsArgs: mylar3 orca:orca-system
 Page: mylar3 orca:orca-contract orca:orca-db
@@ -9,4 +8,3 @@ Resolved: mylar3 orca:orca-contract
 ResponseBody: mylar3 orca:orca-utils
 State: mylar3 orca:orca-auth orca:orca-notifications
 StatusArgs: mylar3 orca:orca-config-source orca:orca-storage
-Target: mylar3 orca:orca-auth orca:orca-deploy-target orca:orca-dispatch orca:orca-plugin-loader orca:orca-system

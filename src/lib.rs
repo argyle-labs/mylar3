@@ -1,19 +1,16 @@
-#![allow(clippy::disallowed_types)]
-
-pub mod acquisition;
-pub mod api;
+mod acquisition;
+mod api;
 mod definitions;
-pub mod ini;
-pub mod issues;
-pub mod logs;
-pub mod reconcile;
-pub mod remediate;
-pub mod sab;
-pub mod secret;
-pub mod series;
-pub mod status;
+mod issues;
+mod logs;
+mod reconcile;
+mod remediate;
+mod sab;
+mod secret;
+mod series;
+mod status;
 pub mod tools;
-pub mod watchlist;
+mod watchlist;
 
 #[cfg(test)]
 mod mock;
@@ -23,13 +20,14 @@ use plugin_toolkit::service::{
     WorkloadSpec,
 };
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct Mylar3Backend {
     provider: &'static str,
 }
 
 impl Mylar3Backend {
-    pub fn new(provider: &'static str) -> Self {
+    #[must_use]
+    pub const fn new(provider: &'static str) -> Self {
         Self { provider }
     }
 }
@@ -58,7 +56,7 @@ impl ServiceBackend for Mylar3Backend {
     }
 
     fn data_paths(&self) -> Vec<String> {
-        vec!["/config".to_string()]
+        vec!["/config".to_owned()]
     }
 
     fn workload_spec<'a>(
@@ -101,13 +99,15 @@ impl ServiceBackend for Mylar3Backend {
                 if !detail.is_empty() {
                     detail.push_str("; ");
                 }
-                detail.push_str(&format!("settings unknown: {e}"));
+                detail.push_str("settings unknown: ");
+                detail.push_str(e);
             }
             if let Some(e) = &s.blocked_providers_error {
                 if !detail.is_empty() {
                     detail.push_str("; ");
                 }
-                detail.push_str(&format!("provider blocklist unknown: {e}"));
+                detail.push_str("provider blocklist unknown: ");
+                detail.push_str(e);
             }
             Ok(ServiceStatus {
                 healthy: s.healthy,

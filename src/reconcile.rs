@@ -9,33 +9,31 @@ use crate::issues::{self, Resolved};
 use crate::sab::{HistorySlot, Sab};
 use crate::status;
 
-pub const DEFAULT_CATEGORY: &str = "comics";
-pub const DEFAULT_LIMIT: usize = 200;
-/// `getComic` calls the missing guard makes beyond the series `status::current` already read.
-pub const MAX_GUARD_LOOKUPS: usize = 50;
+pub(crate) const DEFAULT_CATEGORY: &str = "comics";
+pub(crate) const DEFAULT_LIMIT: usize = 200;
+pub(crate) const MAX_GUARD_LOOKUPS: usize = 50;
 const GUARD_CONCURRENCY: usize = 4;
-pub const MAX_LIMIT: usize = 1000;
-/// Stuck grabs `resolve` will act on in one run; more is an error, never a truncation.
-pub const RESOLVE_CAP: usize = 50_000;
-pub const DEFAULT_MISSING_AFTER_DAYS: u32 = 14;
+pub(crate) const MAX_LIMIT: usize = 1000;
+pub(crate) const RESOLVE_CAP: usize = 50_000;
+pub(crate) const DEFAULT_MISSING_AFTER_DAYS: u32 = 14;
 const CANDIDATES: usize = 3;
 
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SabEntry {
-    pub nzo_id: Option<String>,
-    pub name: Option<String>,
-    pub status: Option<String>,
-    pub fail_message: Option<String>,
-    pub storage: Option<String>,
-    /// Unix seconds.
-    pub completed: Option<i64>,
+pub(crate) struct SabEntry {
+    pub(crate) nzo_id: Option<String>,
+    pub(crate) name: Option<String>,
+    pub(crate) status: Option<String>,
+    pub(crate) fail_message: Option<String>,
+    pub(crate) storage: Option<String>,
+    #[orca(description = "Unix seconds.")]
+    pub(crate) completed: Option<i64>,
 }
 
 #[orca_struct]
 #[orca(rename_all = "snake_case")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GrabClass {
+pub(crate) enum GrabClass {
     SabCompleted,
     SabFailed,
     SabPending,
@@ -46,61 +44,65 @@ pub enum GrabClass {
 
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReconciledSnatch {
-    pub issue_id: String,
-    pub comic_id: Option<String>,
-    pub comic: String,
-    pub issue: String,
-    /// Mylar's local time.
-    pub snatched_at: String,
-    pub provider: Option<String>,
-    /// Mylar's `Hash` column; the SAB nzo_id when Mylar stored one.
-    pub nzo_id: Option<String>,
-    /// Snatched rows Mylar holds for this issue.
-    pub grabs: usize,
-    pub class: GrabClass,
-    /// `nzo_id` or `name`.
-    pub matched_by: Option<String>,
-    /// Matching SAB queue job, else newest matching history entry.
-    pub sab: Option<SabEntry>,
-    /// SAB queue and history entries matching this issue.
-    pub sab_matches: usize,
-    /// For `name_mismatch`: newest SAB job names for the series that carry no matching issue number.
-    pub candidates: Vec<String>,
-    /// Set when the only name match sits outside the configured SAB category; never auto-acted on.
-    pub review: Option<String>,
+pub(crate) struct ReconciledSnatch {
+    pub(crate) issue_id: String,
+    pub(crate) comic_id: Option<String>,
+    pub(crate) comic: String,
+    pub(crate) issue: String,
+    #[orca(description = "Mylar's local time.")]
+    pub(crate) snatched_at: String,
+    pub(crate) provider: Option<String>,
+    #[orca(description = "Mylar's `Hash` column; the SAB nzo_id when Mylar stored one.")]
+    pub(crate) nzo_id: Option<String>,
+    #[orca(description = "Snatched rows Mylar holds for this issue.")]
+    pub(crate) grabs: usize,
+    pub(crate) class: GrabClass,
+    #[orca(description = "`nzo_id` or `name`.")]
+    pub(crate) matched_by: Option<String>,
+    #[orca(description = "Matching SAB queue job, else newest matching history entry.")]
+    pub(crate) sab: Option<SabEntry>,
+    #[orca(description = "SAB queue and history entries matching this issue.")]
+    pub(crate) sab_matches: usize,
+    #[orca(
+        description = "For `name_mismatch`: newest SAB job names for the series that carry no matching issue number."
+    )]
+    pub(crate) candidates: Vec<String>,
+    #[orca(
+        description = "Set when the only name match sits outside the configured SAB category; never auto-acted on."
+    )]
+    pub(crate) review: Option<String>,
 }
 
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct ReconcileSummary {
-    pub total: usize,
-    pub sab_completed: usize,
-    pub sab_failed: usize,
-    pub sab_pending: usize,
-    pub sab_missing: usize,
-    pub name_mismatch: usize,
-    pub not_sab: usize,
+pub(crate) struct ReconcileSummary {
+    pub(crate) total: usize,
+    pub(crate) sab_completed: usize,
+    pub(crate) sab_failed: usize,
+    pub(crate) sab_pending: usize,
+    pub(crate) sab_missing: usize,
+    pub(crate) name_mismatch: usize,
+    pub(crate) not_sab: usize,
 }
 
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReconcileReport {
-    pub name: String,
-    pub threshold_hours: u32,
-    /// SAB base URL as Mylar holds it.
-    pub sab_host: String,
-    pub sab_category: String,
-    /// SAB history entries read, across every category.
-    pub sab_history_entries: usize,
-    pub sab_queue_entries: usize,
-    /// Counts over every stuck grab, not just this page.
-    pub summary: ReconcileSummary,
-    pub offset: usize,
-    pub limit: usize,
-    /// Stuck grabs remain past this page.
-    pub truncated: bool,
-    pub rows: Vec<ReconciledSnatch>,
+    pub(crate) name: String,
+    pub(crate) threshold_hours: u32,
+    #[orca(description = "SAB base URL as Mylar holds it.")]
+    pub(crate) sab_host: String,
+    pub(crate) sab_category: String,
+    #[orca(description = "SAB history entries read, across every category.")]
+    pub(crate) sab_history_entries: usize,
+    pub(crate) sab_queue_entries: usize,
+    #[orca(description = "Counts over every stuck grab, not just this page.")]
+    pub(crate) summary: ReconcileSummary,
+    pub(crate) offset: usize,
+    pub(crate) limit: usize,
+    #[orca(description = "Stuck grabs remain past this page.")]
+    pub(crate) truncated: bool,
+    pub(crate) rows: Vec<ReconciledSnatch>,
 }
 
 struct Inputs {
@@ -121,7 +123,7 @@ async fn fetch(m: &Mylar, stuck_hours: u32) -> Result<Inputs> {
     let queue = sab.queue().await?;
     let slots = sab.history().await?;
     Ok(Inputs {
-        sab_host: sab.base().to_string(),
+        sab_host: sab.base().to_owned(),
         category,
         history,
         queue,
@@ -132,20 +134,27 @@ async fn fetch(m: &Mylar, stuck_hours: u32) -> Result<Inputs> {
 
 impl Inputs {
     fn classify(&self, name: &str, stuck_hours: u32, now: Timestamp) -> Classified {
-        classify_all(
-            name,
-            &self.sab_host,
-            &self.category,
-            &self.history,
-            &self.queue,
-            &self.slots,
-            stuck_hours,
-            now,
-        )
+        let sources = Sources {
+            sab_host: &self.sab_host,
+            category: &self.category,
+            history: &self.history,
+            queue: &self.queue,
+            slots: &self.slots,
+        };
+        classify_all(name, &sources, stuck_hours, now)
     }
 }
 
-pub async fn reconcile(
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Sources<'a> {
+    pub(crate) sab_host: &'a str,
+    pub(crate) category: &'a str,
+    pub(crate) history: &'a [Snatch],
+    pub(crate) queue: &'a [HistorySlot],
+    pub(crate) slots: &'a [HistorySlot],
+}
+
+pub(crate) async fn reconcile(
     name: &str,
     m: &Mylar,
     stuck_hours: u32,
@@ -158,7 +167,6 @@ pub async fn reconcile(
         .page(Page { offset, limit }))
 }
 
-/// Pages `page_fn` until every stuck grab is read; errors when the total exceeds `cap`.
 fn every_stuck(
     cap: usize,
     mut page_fn: impl FnMut(Page) -> ReconcileReport,
@@ -194,46 +202,46 @@ fn every_stuck(
 
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ResolvedGrab {
-    pub issue_id: String,
-    pub comic: String,
-    pub issue: String,
-    pub class: GrabClass,
-    /// `fail` (release goes on Mylar's failed list), `post_process` (SAB finished it; run `mylar3.backlog.process` on its folder), `review` (SAB has no record but the grab is not provably dead) or `none`.
-    pub action: String,
-    /// SAB's storage path for a completed download.
-    pub storage: Option<String>,
-    /// Why a `sab_missing` grab is `review` rather than `fail`.
-    pub reason: Option<String>,
-    /// The fail went through and Mylar re-read the issue as no longer Snatched by that grab.
-    pub failed: bool,
-    pub error: Option<String>,
+pub(crate) struct ResolvedGrab {
+    pub(crate) issue_id: String,
+    pub(crate) comic: String,
+    pub(crate) issue: String,
+    pub(crate) class: GrabClass,
+    #[orca(
+        description = "`fail` (release goes on Mylar's failed list), `post_process` (SAB finished it; run `mylar3.backlog.process` on its folder), `review` (SAB has no record but the grab is not provably dead) or `none`."
+    )]
+    pub(crate) action: String,
+    #[orca(description = "SAB's storage path for a completed download.")]
+    pub(crate) storage: Option<String>,
+    #[orca(description = "Why a `sab_missing` grab is `review` rather than `fail`.")]
+    pub(crate) reason: Option<String>,
+    #[orca(
+        description = "The fail went through and Mylar re-read the issue as no longer Snatched by that grab."
+    )]
+    pub(crate) failed: bool,
+    pub(crate) error: Option<String>,
 }
 
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolveReport {
-    pub name: String,
-    pub threshold_hours: u32,
-    /// `sab_missing` grabs younger than this stay `review`.
-    pub missing_after_days: u32,
-    pub summary: ReconcileSummary,
-    /// Grabs whose release was failed.
-    pub failed: usize,
-    /// Grabs that needed a fail which did not go through.
-    pub errors: usize,
-    pub rows: Vec<ResolvedGrab>,
-    pub dry_run: bool,
+    pub(crate) name: String,
+    pub(crate) threshold_hours: u32,
+    #[orca(description = "`sab_missing` grabs younger than this stay `review`.")]
+    pub(crate) missing_after_days: u32,
+    pub(crate) summary: ReconcileSummary,
+    #[orca(description = "Grabs whose release was failed.")]
+    pub(crate) failed: usize,
+    #[orca(description = "Grabs that needed a fail which did not go through.")]
+    pub(crate) errors: usize,
+    pub(crate) rows: Vec<ResolvedGrab>,
+    pub(crate) dry_run: bool,
 }
 
-/// Guards a `sab_missing` grab must clear before `--include-missing` fails it.
-pub struct Missing {
-    /// Mylar-local time; grabs snatched at or after it are too young to call dead.
-    pub before: String,
-    /// Issues Mylar's issue table still shows as `Snatched`.
-    pub still_snatched: HashSet<String>,
-    /// Series left unread once the guard's lookup cap was reached.
-    pub unchecked: HashSet<String>,
+pub(crate) struct Missing {
+    pub(crate) before: String,
+    pub(crate) still_snatched: HashSet<String>,
+    pub(crate) unchecked: HashSet<String>,
 }
 
 fn missing_reason(r: &ReconciledSnatch, m: &Missing) -> Option<String> {
@@ -249,18 +257,18 @@ fn missing_reason(r: &ReconciledSnatch, m: &Missing) -> Option<String> {
         ));
     }
     if !m.still_snatched.contains(&r.issue_id) {
-        return Some("mylar does not show the issue as still Snatched".to_string());
+        return Some("mylar does not show the issue as still Snatched".to_owned());
     }
     None
 }
 
-pub fn actions(rows: &[ReconciledSnatch], missing: Option<&Missing>) -> Vec<ResolvedGrab> {
+pub(crate) fn actions(rows: &[ReconciledSnatch], missing: Option<&Missing>) -> Vec<ResolvedGrab> {
     rows.iter()
         .map(|r| {
             let mut reason = None;
             let action = match (r.class, missing) {
                 (GrabClass::SabFailed | GrabClass::SabCompleted, _) if r.review.is_some() => {
-                    reason = r.review.clone();
+                    reason.clone_from(&r.review);
                     "review"
                 }
                 (GrabClass::SabFailed, _) => "fail",
@@ -280,7 +288,7 @@ pub fn actions(rows: &[ReconciledSnatch], missing: Option<&Missing>) -> Vec<Reso
                 comic: r.comic.clone(),
                 issue: r.issue.clone(),
                 class: r.class,
-                action: action.to_string(),
+                action: action.to_owned(),
                 storage: r.sab.as_ref().and_then(|s| s.storage.clone()),
                 reason,
                 failed: false,
@@ -290,16 +298,21 @@ pub fn actions(rows: &[ReconciledSnatch], missing: Option<&Missing>) -> Vec<Reso
         .collect()
 }
 
-/// Fail every stuck grab SAB reports failed (and, with `include_missing`, every grab SAB has no queue
-/// or history record of that is older than `missing_after_days` and Mylar still shows Snatched).
-pub async fn resolve(
-    name: &str,
-    m: &Mylar,
-    stuck_hours: u32,
-    include_missing: bool,
-    missing_after_days: u32,
-    execute: bool,
-) -> Result<ResolveReport> {
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ResolveOptions {
+    pub(crate) stuck_hours: u32,
+    pub(crate) include_missing: bool,
+    pub(crate) missing_after_days: u32,
+    pub(crate) execute: bool,
+}
+
+pub(crate) async fn resolve(name: &str, m: &Mylar, opts: ResolveOptions) -> Result<ResolveReport> {
+    let ResolveOptions {
+        stuck_hours,
+        include_missing,
+        missing_after_days,
+        execute,
+    } = opts;
     let inputs = fetch(m, stuck_hours).await?;
     let now = Timestamp::now();
     let classified = inputs.classify(name, stuck_hours, now);
@@ -335,7 +348,7 @@ pub async fn resolve(
         }
     }
     Ok(ResolveReport {
-        name: name.to_string(),
+        name: name.to_owned(),
         threshold_hours: stuck_hours,
         missing_after_days,
         summary,
@@ -346,8 +359,6 @@ pub async fn resolve(
     })
 }
 
-/// A series that cannot be read leaves its issues out, so they stay `review`. Series `known` already
-/// holds are not read again; series beyond `cap` reads go to `unchecked`.
 async fn still_snatched(
     m: &Mylar,
     rows: &[ReconciledSnatch],
@@ -387,7 +398,7 @@ async fn still_snatched(
     Missing {
         before,
         still_snatched,
-        unchecked: unchecked.into_iter().map(str::to_string).collect(),
+        unchecked: unchecked.into_iter().map(str::to_owned).collect(),
     }
 }
 
@@ -401,14 +412,14 @@ fn sab_settings(ini: &ConfigIni) -> Result<(&str, &str, String)> {
     let category = ini
         .get("sab_category")
         .unwrap_or(DEFAULT_CATEGORY)
-        .to_string();
+        .to_owned();
     Ok((host, key, category))
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct Page {
-    pub offset: usize,
-    pub limit: usize,
+pub(crate) struct Page {
+    pub(crate) offset: usize,
+    pub(crate) limit: usize,
 }
 
 impl Default for Page {
@@ -420,8 +431,7 @@ impl Default for Page {
     }
 }
 
-/// Every stuck grab classified once; pages slice it.
-pub struct Classified {
+pub(crate) struct Classified {
     name: String,
     threshold_hours: u32,
     sab_host: String,
@@ -433,7 +443,7 @@ pub struct Classified {
 }
 
 impl Classified {
-    pub fn page(&self, page: Page) -> ReconcileReport {
+    pub(crate) fn page(&self, page: Page) -> ReconcileReport {
         let limit = page.limit.clamp(1, MAX_LIMIT);
         let rows: Vec<ReconciledSnatch> = self
             .rows
@@ -459,7 +469,6 @@ impl Classified {
     }
 }
 
-/// SAB queue then history slots, tokenized once, with token and nzo_id postings in slot order.
 struct SlotIndex<'a> {
     named: Vec<(Vec<String>, &'a HistorySlot)>,
     by_token: HashMap<String, Vec<usize>>,
@@ -496,11 +505,15 @@ impl<'a> SlotIndex<'a> {
     fn by_nzo(&self, id: &str) -> Vec<&'a HistorySlot> {
         self.by_nzo
             .get(id)
-            .map(|ids| ids.iter().map(|&i| self.named[i].1).collect())
+            .map(|ids| {
+                ids.iter()
+                    .filter_map(|&i| self.named.get(i))
+                    .map(|n| n.1)
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
-    /// Slots whose name carries every comic token, in slot order.
     fn series(&self, comic: &[String]) -> Vec<&(Vec<String>, &'a HistorySlot)> {
         let Some(rarest) = comic
             .iter()
@@ -511,23 +524,25 @@ impl<'a> SlotIndex<'a> {
         };
         rarest
             .iter()
-            .map(|&i| &self.named[i])
+            .filter_map(|&i| self.named.get(i))
             .filter(|(t, _)| comic.iter().all(|c| t.contains(c)))
             .collect()
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn classify_all(
+pub(crate) fn classify_all(
     name: &str,
-    sab_host: &str,
-    category: &str,
-    history: &[Snatch],
-    queue: &[HistorySlot],
-    slots: &[HistorySlot],
+    sources: &Sources<'_>,
     stuck_hours: u32,
     now: Timestamp,
 ) -> Classified {
+    let Sources {
+        sab_host,
+        category,
+        history,
+        queue,
+        slots,
+    } = *sources;
     let (stuck, grabs) = status::stuck_snatches(history, stuck_hours, now);
     let index = SlotIndex::new(queue, slots);
     let mut summary = ReconcileSummary::default();
@@ -554,40 +569,15 @@ pub fn classify_all(
         })
         .collect();
     Classified {
-        name: name.to_string(),
+        name: name.to_owned(),
         threshold_hours: stuck_hours,
-        sab_host: sab_host.to_string(),
-        sab_category: category.to_string(),
+        sab_host: sab_host.to_owned(),
+        sab_category: category.to_owned(),
         sab_history_entries: slots.len(),
         sab_queue_entries: queue.len(),
         summary,
         rows,
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn build(
-    name: &str,
-    sab_host: &str,
-    category: &str,
-    history: &[Snatch],
-    queue: &[HistorySlot],
-    slots: &[HistorySlot],
-    stuck_hours: u32,
-    now: Timestamp,
-    page: Page,
-) -> ReconcileReport {
-    classify_all(
-        name,
-        sab_host,
-        category,
-        history,
-        queue,
-        slots,
-        stuck_hours,
-        now,
-    )
-    .page(page)
 }
 
 fn slot_name(s: &HistorySlot) -> &str {
@@ -608,7 +598,7 @@ fn not_sab_grab(provider: Option<&str>) -> bool {
     })
 }
 
-fn classify(s: &Snatch, grabs: usize, index: &SlotIndex, category: &str) -> ReconciledSnatch {
+fn classify(s: &Snatch, grabs: usize, index: &SlotIndex<'_>, category: &str) -> ReconciledSnatch {
     let nzo_id = s
         .hash
         .clone()
@@ -644,36 +634,14 @@ fn classify(s: &Snatch, grabs: usize, index: &SlotIndex, category: &str) -> Reco
         .filter(|(t, _)| issue_matches(&issue, t) && same_series(&comic_tokens, &issue, t))
         .map(|(_, slot)| *slot)
         .collect();
-    // A name match decides an outcome only inside the comics category; elsewhere it is review.
-    // A live queue job in any category still outranks history, since pending never acts.
-    let live = named.iter().any(|slot| slot.completed.is_none());
-    let (in_category, elsewhere): (Vec<&HistorySlot>, Vec<&HistorySlot>) =
-        named.into_iter().partition(|slot| {
-            slot.category
-                .as_deref()
-                .is_some_and(|c| c.eq_ignore_ascii_case(category))
-        });
-    let review = (in_category.is_empty() && by_id.is_empty() && !live)
-        .then(|| {
-            elsewhere
-                .first()
-                .map(|slot| slot.category.clone().unwrap_or_default())
-        })
-        .flatten()
-        .map(|c| format!("matched a job in category {c}"));
-    let by_name = if in_category.is_empty() || live {
-        in_category.into_iter().chain(elsewhere).collect()
-    } else {
-        in_category
-    };
+    let (by_name, review) = name_matches(named, category, !by_id.is_empty());
     let (matched_by, matches) = if !by_id.is_empty() {
-        (Some("nzo_id".to_string()), by_id)
+        (Some("nzo_id".to_owned()), by_id)
     } else if !by_name.is_empty() {
-        (Some("name".to_string()), by_name)
+        (Some("name".to_owned()), by_name)
     } else {
         (None, Vec::new())
     };
-    // Queue jobs carry no `completed`; a live job outranks any older history outcome.
     let newest = matches
         .iter()
         .max_by_key(|slot| (slot.completed.is_none(), slot.completed))
@@ -702,29 +670,61 @@ fn classify(s: &Snatch, grabs: usize, index: &SlotIndex, category: &str) -> Reco
         grabs,
         class,
         matched_by,
-        sab: newest.map(|slot| SabEntry {
-            nzo_id: slot.nzo_id.clone(),
-            name: Some(slot_name(slot).to_string()),
-            status: slot.status.clone(),
-            fail_message: slot.fail_message.clone().filter(|m| !m.is_empty()),
-            storage: slot.storage.clone().filter(|p| !p.is_empty()),
-            completed: slot.completed,
-        }),
+        sab: newest.map(sab_entry),
         sab_matches: matches.len(),
         candidates: candidates
             .into_iter()
             .take(CANDIDATES)
-            .map(|slot| slot_name(slot).to_string())
+            .map(|slot| slot_name(slot).to_owned())
             .collect(),
         review,
     }
 }
 
-pub fn tokens(s: &str) -> Vec<String> {
+fn name_matches<'a>(
+    named: Vec<&'a HistorySlot>,
+    category: &str,
+    matched_by_id: bool,
+) -> (Vec<&'a HistorySlot>, Option<String>) {
+    let live = named.iter().any(|slot| slot.completed.is_none());
+    let (in_category, elsewhere): (Vec<&HistorySlot>, Vec<&HistorySlot>) =
+        named.into_iter().partition(|slot| {
+            slot.category
+                .as_deref()
+                .is_some_and(|c| c.eq_ignore_ascii_case(category))
+        });
+    let review = (in_category.is_empty() && !matched_by_id && !live)
+        .then(|| {
+            elsewhere
+                .first()
+                .map(|slot| slot.category.clone().unwrap_or_default())
+        })
+        .flatten()
+        .map(|c| format!("matched a job in category {c}"));
+    let by_name = if in_category.is_empty() || live {
+        in_category.into_iter().chain(elsewhere).collect()
+    } else {
+        in_category
+    };
+    (by_name, review)
+}
+
+fn sab_entry(slot: &HistorySlot) -> SabEntry {
+    SabEntry {
+        nzo_id: slot.nzo_id.clone(),
+        name: Some(slot_name(slot).to_owned()),
+        status: slot.status.clone(),
+        fail_message: slot.fail_message.clone().filter(|m| !m.is_empty()),
+        storage: slot.storage.clone().filter(|p| !p.is_empty()),
+        completed: slot.completed,
+    }
+}
+
+pub(crate) fn tokens(s: &str) -> Vec<String> {
     s.to_lowercase()
         .split(|c: char| !c.is_alphanumeric())
         .filter(|t| !t.is_empty())
-        .map(str::to_string)
+        .map(str::to_owned)
         .collect()
 }
 
@@ -737,8 +737,10 @@ fn series_tokens(comic: &str) -> Vec<String> {
 
 fn same_series(comic: &[String], issue: &str, name: &[String]) -> bool {
     let issue_words: Vec<String> = issue.split_whitespace().flat_map(tokens).collect();
-    let is_volume =
-        |t: &str| t.len() > 1 && t.starts_with('v') && t[1..].bytes().all(|b| b.is_ascii_digit());
+    let is_volume = |t: &str| {
+        t.strip_prefix('v')
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
     let job: HashSet<&str> = name
         .iter()
         .take_while(|t| !t.starts_with(|c: char| c.is_ascii_digit()))
@@ -773,15 +775,40 @@ fn issue_matches(issue: &str, name: &[String]) -> bool {
         .flat_map(|w| tokens(w))
         .all(|w| name.contains(&w))
         && name.windows(parts.len()).any(|w| {
-            w[0].starts_with(|c: char| c.is_ascii_digit())
-                && issue_number(&w[0]) == issue_number(whole)
-                && w[1..] == parts[1..]
+            w.split_first().is_some_and(|(first, rest)| {
+                first.starts_with(|c: char| c.is_ascii_digit())
+                    && issue_number(first) == issue_number(whole)
+                    && rest == parts.get(1..).unwrap_or_default()
+            })
         })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const DRY: ResolveOptions = ResolveOptions {
+        stuck_hours: 24,
+        include_missing: false,
+        missing_after_days: DEFAULT_MISSING_AFTER_DAYS,
+        execute: false,
+    };
+
+    fn sources<'a>(
+        sab_host: &'a str,
+        category: &'a str,
+        history: &'a [Snatch],
+        queue: &'a [HistorySlot],
+        slots: &'a [HistorySlot],
+    ) -> Sources<'a> {
+        Sources {
+            sab_host,
+            category,
+            history,
+            queue,
+            slots,
+        }
+    }
     use crate::api::IssueState;
     use crate::mock::matchers::{method, path, query_param};
     use crate::mock::{Mock, MockServer, ResponseTemplate};
@@ -796,7 +823,7 @@ mod tests {
             date_added: Some(at.into()),
             status: Some("Snatched".into()),
             provider: Some("NZBgeek".into()),
-            hash: hash.map(str::to_string),
+            hash: hash.map(str::to_owned),
             comic_id: None,
         }
     }
@@ -827,32 +854,41 @@ mod tests {
 
     fn old() -> String {
         now()
-            .minus(Duration::from_secs(72 * 3600))
+            .minus(Duration::from_hours(72))
             .to_rfc3339()
-            .replacen('T', " ", 1)[..19]
-            .to_string()
+            .replacen('T', " ", 1)
+            .get(..19)
+            .unwrap()
+            .to_owned()
     }
 
     fn guard() -> Missing {
         Missing {
-            before: now().to_rfc3339().replacen('T', " ", 1)[..19].to_string(),
-            still_snatched: ["5".to_string()].into(),
+            before: now()
+                .to_rfc3339()
+                .replacen('T', " ", 1)
+                .get(..19)
+                .unwrap()
+                .to_owned(),
+            still_snatched: ["5".to_owned()].into(),
             unchecked: HashSet::new(),
         }
     }
 
     fn missing_row() -> ReconciledSnatch {
-        let r = build(
+        let r = classify_all(
             "m",
-            "h",
-            "comics",
-            &[snatch("5", "Monstress", "7", &old(), None)],
-            &[],
-            &[],
+            &sources(
+                "h",
+                "comics",
+                &[snatch("5", "Monstress", "7", &old(), None)],
+                &[],
+                &[],
+            ),
             24,
             now(),
-            Page::default(),
-        );
+        )
+        .page(Page::default());
         r.rows[0].clone()
     }
 
@@ -867,17 +903,13 @@ mod tests {
             ..Default::default()
         }];
         let slots = vec![slot("a", "Monstress 007 (2016)", "Failed", 10)];
-        let r = build(
+        let r = classify_all(
             "m",
-            "h",
-            "comics",
-            &history,
-            &queue,
-            &slots,
+            &sources("h", "comics", &history, &queue, &slots),
             24,
             now(),
-            Page::default(),
-        );
+        )
+        .page(Page::default());
         assert_eq!(r.rows[0].class, GrabClass::SabPending);
         assert_eq!(r.sab_queue_entries, 1);
         assert_eq!(actions(&r.rows, Some(&guard()))[0].action, "none");
@@ -912,16 +944,14 @@ mod tests {
     #[test]
     fn resolve_checks_mylar_issue_status_before_failing_missing() {
         crate::mock::run(async {
-            let mylar = MockServer::start().await;
-            let sab = MockServer::start().await;
+            let mylar = MockServer::start();
+            let sab = MockServer::start();
             Mock::given(method("GET"))
                 .and(path("/getConfig"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                     "aaData": [["sab_host", sab.uri()], ["sab_apikey", "SABKEY"]]
                 })))
-                .mount(&mylar)
-                .await;
-            // The fillers and "c" fill status::current's series-lookup cap, so only the guard reads "late".
+                .mount(&mylar);
             let fillers = status::MAX_SERIES_LOOKUPS - 1;
             let snatch = |issue: &str, comic: &str, date: &str| {
                 serde_json::json!({"IssueID": issue, "ComicID": comic, "ComicName": "Saga",
@@ -940,14 +970,13 @@ mod tests {
                     ResponseTemplate::new(200)
                         .set_body_json(serde_json::json!({"success": true, "data": history})),
                 )
-                .mount(&mylar)
-                .await;
+                .mount(&mylar);
             let comics = (0..fillers)
                 .map(|i| (format!("f{i}"), serde_json::json!([{"id": format!("f{i}"), "status": "Snatched"}])))
                 .chain([
-                    ("c".to_string(), serde_json::json!([{"id": "1", "status": "Snatched"}])),
+                    ("c".to_owned(), serde_json::json!([{"id": "1", "status": "Snatched"}])),
                     (
-                        "late".to_string(),
+                        "late".to_owned(),
                         serde_json::json!([{"id": "2", "status": "Downloaded"}, {"id": "3", "status": "Snatched"}]),
                     ),
                 ]);
@@ -960,8 +989,7 @@ mod tests {
                         "success": true,
                         "data": {"comic": [], "issues": issues, "annuals": []}
                     })))
-                    .mount(&mylar)
-                    .await;
+                    .mount(&mylar);
             }
             for mode in ["queue", "history"] {
                 Mock::given(method("GET"))
@@ -970,25 +998,29 @@ mod tests {
                     .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                         mode: {"noofslots": 0, "slots": []}
                     })))
-                    .mount(&sab)
-                    .await;
+                    .mount(&sab);
             }
             let m = Mylar::new(&mylar.uri(), "KEY", None);
-            let r = resolve("m", &m, 24, true, DEFAULT_MISSING_AFTER_DAYS, false)
-                .await
-                .unwrap();
+            let r = resolve(
+                "m",
+                &m,
+                ResolveOptions {
+                    include_missing: true,
+                    ..DRY
+                },
+            )
+            .await
+            .unwrap();
             assert_eq!(r.summary.sab_missing, fillers + 3);
             let row = |id: &str| r.rows.iter().find(|g| g.issue_id == id).unwrap();
             assert_eq!(row("1").action, "fail");
             assert_eq!(row("3").action, "fail");
             assert_eq!(row("2").action, "review");
-            assert_eq!(comic_reads(&mylar, "c").await, 1);
-            assert_eq!(comic_reads(&mylar, "late").await, 1);
-            let r = resolve("m", &m, 24, false, DEFAULT_MISSING_AFTER_DAYS, false)
-                .await
-                .unwrap();
+            assert_eq!(comic_reads(&mylar, "c"), 1);
+            assert_eq!(comic_reads(&mylar, "late"), 1);
+            let r = resolve("m", &m, DRY).await.unwrap();
             assert!(r.rows.iter().all(|g| g.action == "none"));
-        })
+        });
     }
 
     fn missing_in(issue: &str, comic: &str) -> ReconciledSnatch {
@@ -999,11 +1031,9 @@ mod tests {
         }
     }
 
-    async fn comic_reads(server: &MockServer, id: &str) -> usize {
+    fn comic_reads(server: &MockServer, id: &str) -> usize {
         server
             .received_requests()
-            .await
-            .unwrap()
             .iter()
             .filter(|r| {
                 let q: Vec<_> = r.url.query_pairs().collect();
@@ -1013,7 +1043,29 @@ mod tests {
             .count()
     }
 
-    async fn mount_comic(server: &MockServer, id: &str, issue: &str) {
+    fn mylar_history(server: &MockServer, data: &impl Serialize) {
+        Mock::given(method("GET"))
+            .and(path("/api"))
+            .and(query_param("cmd", "getHistory"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"success": true, "data": data})),
+            )
+            .mount(server);
+    }
+
+    fn sab_empty_queue(server: &MockServer) {
+        Mock::given(method("GET"))
+            .and(path("/api"))
+            .and(query_param("mode", "queue"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"queue": {"noofslots": 0, "slots": []}})),
+            )
+            .mount(server);
+    }
+
+    fn mount_comic(server: &MockServer, id: &str, issue: &str) {
         Mock::given(method("GET"))
             .and(path("/api"))
             .and(query_param("cmd", "getComic"))
@@ -1022,19 +1074,18 @@ mod tests {
                 "success": true,
                 "data": {"comic": [], "issues": [{"id": issue, "status": "Snatched"}], "annuals": []}
             })))
-            .mount(server)
-            .await;
+            .mount(server);
     }
 
     #[test]
     fn guard_reuses_series_already_read() {
         crate::mock::run(async {
-            let mylar = MockServer::start().await;
-            mount_comic(&mylar, "a", "1").await;
-            mount_comic(&mylar, "b", "2").await;
+            let mylar = MockServer::start();
+            mount_comic(&mylar, "a", "1");
+            mount_comic(&mylar, "b", "2");
             let m = Mylar::new(&mylar.uri(), "KEY", None);
             let known: status::SeriesIssues = [(
-                "a".to_string(),
+                "a".to_owned(),
                 vec![IssueState {
                     id: Some("1".into()),
                     number: None,
@@ -1048,29 +1099,29 @@ mod tests {
                 missing_in("3", "b"),
             ];
             let g = still_snatched(&m, &rows, known, MAX_GUARD_LOOKUPS, String::new()).await;
-            assert_eq!(g.still_snatched, ["1".to_string(), "2".to_string()].into());
+            assert_eq!(g.still_snatched, ["1".to_owned(), "2".to_owned()].into());
             assert!(g.unchecked.is_empty());
-            assert_eq!(comic_reads(&mylar, "a").await, 0);
-            assert_eq!(comic_reads(&mylar, "b").await, 1);
-        })
+            assert_eq!(comic_reads(&mylar, "a"), 0);
+            assert_eq!(comic_reads(&mylar, "b"), 1);
+        });
     }
 
     #[test]
     fn guard_past_its_lookup_cap_is_review() {
         crate::mock::run(async {
-            let mylar = MockServer::start().await;
-            mount_comic(&mylar, "a", "1").await;
-            mount_comic(&mylar, "b", "2").await;
+            let mylar = MockServer::start();
+            mount_comic(&mylar, "a", "1");
+            mount_comic(&mylar, "b", "2");
             let m = Mylar::new(&mylar.uri(), "KEY", None);
             let rows = [missing_in("1", "a"), missing_in("2", "b")];
             let g = still_snatched(&m, &rows, status::SeriesIssues::new(), 1, guard().before).await;
-            assert_eq!(g.unchecked, ["b".to_string()].into());
-            assert_eq!(comic_reads(&mylar, "b").await, 0);
+            assert_eq!(g.unchecked, ["b".to_owned()].into());
+            assert_eq!(comic_reads(&mylar, "b"), 0);
             let a = actions(&rows, Some(&g));
             assert_eq!(a[0].action, "fail");
             assert_eq!(a[1].action, "review");
             assert!(a[1].reason.as_deref().unwrap().contains("was not checked"));
-        })
+        });
     }
 
     #[test]
@@ -1121,17 +1172,13 @@ mod tests {
             slot("SABnzbd_nzo_x", "WicDiv.04.nzb", "Completed", 13),
             slot("d", "Saga 005", "Extracting", 14),
         ];
-        let r = build(
+        let r = classify_all(
             "m",
-            "http://sab",
-            "comics",
-            &history,
-            &[],
-            &slots,
+            &sources("http://sab", "comics", &history, &[], &slots),
             24,
             now(),
-            Page::default(),
-        );
+        )
+        .page(Page::default());
         let by_id = |id: &str| r.rows.iter().find(|r| r.issue_id == id).unwrap();
         assert_eq!(by_id("1").class, GrabClass::SabCompleted);
         assert_eq!(
@@ -1186,17 +1233,13 @@ mod tests {
             torrent("9", "9", "DDLnzb (newznab)"),
         ];
         let slots = vec![slot("a", "Saga 001 (2012) (Digital)", "Completed", 10)];
-        let r = build(
+        let r = classify_all(
             "m",
-            "http://sab",
-            "comics",
-            &history,
-            &[],
-            &slots,
+            &sources("http://sab", "comics", &history, &[], &slots),
             24,
             now(),
-            Page::default(),
-        );
+        )
+        .page(Page::default());
         let by_id = |id: &str| r.rows.iter().find(|r| r.issue_id == id).unwrap();
         for id in ["1", "2", "4", "5", "6", "7"] {
             let row = by_id(id);
@@ -1219,52 +1262,46 @@ mod tests {
 
     #[test]
     fn recent_snatches_are_skipped() {
-        let fresh = now().to_rfc3339().replacen('T', " ", 1)[..19].to_string();
-        let r = build(
+        let fresh = now()
+            .to_rfc3339()
+            .replacen('T', " ", 1)
+            .get(..19)
+            .unwrap()
+            .to_owned();
+        let r = classify_all(
             "m",
-            "h",
-            "comics",
-            &[snatch("1", "Saga", "1", &fresh, None)],
-            &[],
-            &[],
+            &sources(
+                "h",
+                "comics",
+                &[snatch("1", "Saga", "1", &fresh, None)],
+                &[],
+                &[],
+            ),
             24,
             now(),
-            Page::default(),
-        );
+        )
+        .page(Page::default());
         assert!(r.rows.is_empty());
     }
 
     #[test]
     fn reconcile_reads_sab_through_mylars_config() {
         crate::mock::run(async {
-            let mylar = MockServer::start().await;
-            let sab = MockServer::start().await;
+            let mylar = MockServer::start();
+            let sab = MockServer::start();
             Mock::given(method("GET"))
                 .and(path("/getConfig"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                     "aaData": [["sab_host", sab.uri()], ["sab_apikey", "SABKEY"], ["sab_category", "comics"]]
                 })))
-                .mount(&mylar)
-                .await;
-            Mock::given(method("GET"))
-                .and(path("/api"))
-                .and(query_param("cmd", "getHistory"))
-                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                    "success": true,
-                    "data": [{"IssueID": "1", "ComicName": "Saga", "Issue_Number": "1",
+                .mount(&mylar);
+            mylar_history(
+                &mylar,
+                &serde_json::json!([{"IssueID": "1", "ComicName": "Saga", "Issue_Number": "1",
                               "DateAdded": old(), "Status": "Snatched", "Provider": "NZBgeek",
-                              "Hash": null}]
-                })))
-                .mount(&mylar)
-                .await;
-            Mock::given(method("GET"))
-                .and(path("/api"))
-                .and(query_param("mode", "queue"))
-                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                    "queue": {"noofslots": 0, "slots": []}
-                })))
-                .mount(&sab)
-                .await;
+                              "Hash": null}]),
+            );
+            sab_empty_queue(&sab);
             Mock::given(method("GET"))
                 .and(path("/api"))
                 .and(query_param("mode", "history"))
@@ -1275,8 +1312,7 @@ mod tests {
                          "fail_message": "Unpacking failed", "storage": "", "completed": 5}
                     ]}
                 })))
-                .mount(&sab)
-                .await;
+                .mount(&sab);
             let m = Mylar::new(&mylar.uri(), "KEY", None);
             let r = reconcile("m", &m, 24, 0, DEFAULT_LIMIT).await.unwrap();
             assert_eq!(r.summary.sab_failed, 1);
@@ -1287,7 +1323,7 @@ mod tests {
             assert!(r.rows[0].sab.as_ref().unwrap().storage.is_none());
             let out = serde_json::to_string(&r).unwrap();
             assert!(!out.contains("SABKEY"), "{out}");
-        })
+        });
     }
 
     #[test]
@@ -1301,17 +1337,13 @@ mod tests {
             slot("a", "Batman Beyond 001 (2016)", "Failed", 10),
             slot("b", "The.Defenders.v1.152.1986.Digital", "Failed", 11),
         ];
-        let r = build(
+        let r = classify_all(
             "m",
-            "h",
-            "comics",
-            &history,
-            &[],
-            &slots,
+            &sources("h", "comics", &history, &[], &slots),
             24,
             now(),
-            Page::default(),
-        );
+        )
+        .page(Page::default());
         let row = |id: &str| r.rows.iter().find(|r| r.issue_id == id).unwrap();
         assert_eq!(row("1").class, GrabClass::NameMismatch);
         assert!(row("1").matched_by.is_none());
@@ -1326,17 +1358,13 @@ mod tests {
         let at = old();
         let history = vec![snatch("1", "Saga", "1", &at, None)];
         let slots = vec![in_cat("tv", slot("a", "Saga 001", "Failed", 10))];
-        let r = build(
+        let r = classify_all(
             "m",
-            "h",
-            "comics",
-            &history,
-            &[],
-            &slots,
+            &sources("h", "comics", &history, &[], &slots),
             24,
             now(),
-            Page::default(),
-        );
+        )
+        .page(Page::default());
         assert_eq!(r.rows[0].class, GrabClass::SabFailed);
         let rows = actions(&r.rows, Some(&guard()));
         assert_eq!(rows[0].action, "review");
@@ -1354,17 +1382,13 @@ mod tests {
             in_cat("tv", slot("b", "Saga 001", "Completed", 20)),
             slot("a", "Saga 001", "Failed", 10),
         ];
-        let r = build(
+        let r = classify_all(
             "m",
-            "h",
-            "comics",
-            &history,
-            &[],
-            &slots,
+            &sources("h", "comics", &history, &[], &slots),
             24,
             now(),
-            Page::default(),
-        );
+        )
+        .page(Page::default());
         assert_eq!(r.rows[0].class, GrabClass::SabFailed);
         assert!(r.rows[0].review.is_none());
         assert_eq!(actions(&r.rows, Some(&guard()))[0].action, "fail");
@@ -1375,17 +1399,13 @@ mod tests {
         let at = old();
         let history = vec![snatch("1", "Saga", "1", &at, Some("x"))];
         let slots = vec![in_cat("tv", slot("x", "Saga 001", "Failed", 10))];
-        let r = build(
+        let r = classify_all(
             "m",
-            "h",
-            "comics",
-            &history,
-            &[],
-            &slots,
+            &sources("h", "comics", &history, &[], &slots),
             24,
             now(),
-            Page::default(),
-        );
+        )
+        .page(Page::default());
         assert_eq!(r.rows[0].matched_by.as_deref(), Some("nzo_id"));
         assert!(r.rows[0].review.is_none());
         assert_eq!(actions(&r.rows, Some(&guard()))[0].action, "fail");
@@ -1396,17 +1416,13 @@ mod tests {
         let at = old();
         let history = vec![snatch("5", "Monstress", "7", &at, None)];
         let slots = vec![in_cat("books", slot("a", "Monstress 007", "Failed", 10))];
-        let r = build(
+        let r = classify_all(
             "m",
-            "h",
-            "comics",
-            &history,
-            &[],
-            &slots,
+            &sources("h", "comics", &history, &[], &slots),
             24,
             now(),
-            Page::default(),
-        );
+        )
+        .page(Page::default());
         assert_ne!(r.rows[0].class, GrabClass::SabMissing);
         assert_eq!(r.summary.sab_missing, 0);
         assert_ne!(actions(&r.rows, Some(&guard()))[0].action, "fail");
@@ -1426,17 +1442,13 @@ mod tests {
             slot("b", "Saga 002", "Failed", 11),
             slot("d", "Saga 005", "Extracting", 14),
         ];
-        let r = build(
+        let r = classify_all(
             "m",
-            "h",
-            "comics",
-            &history,
-            &[],
-            &slots,
+            &sources("h", "comics", &history, &[], &slots),
             24,
             now(),
-            Page::default(),
-        );
+        )
+        .page(Page::default());
         let of = |rows: &[ResolvedGrab], id: &str| {
             rows.iter()
                 .find(|r| r.issue_id == id)
@@ -1463,34 +1475,21 @@ mod tests {
     #[test]
     fn resolve_dry_run_writes_nothing_and_execute_reports_errors() {
         crate::mock::run(async {
-            let mylar = MockServer::start().await;
-            let sab = MockServer::start().await;
+            let mylar = MockServer::start();
+            let sab = MockServer::start();
             Mock::given(method("GET"))
                 .and(path("/getConfig"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                     "aaData": [["sab_host", sab.uri()], ["sab_apikey", "SABKEY"],
                                ["sab_category", "comics"], ["failed_download_handling", "False"]]
                 })))
-                .mount(&mylar)
-                .await;
-            Mock::given(method("GET"))
-                .and(path("/api"))
-                .and(query_param("cmd", "getHistory"))
-                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                    "success": true,
-                    "data": [{"IssueID": "1", "ComicName": "Saga", "Issue_Number": "1",
-                              "DateAdded": old(), "Status": "Snatched"}]
-                })))
-                .mount(&mylar)
-                .await;
-            Mock::given(method("GET"))
-                .and(path("/api"))
-                .and(query_param("mode", "queue"))
-                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                    "queue": {"noofslots": 0, "slots": []}
-                })))
-                .mount(&sab)
-                .await;
+                .mount(&mylar);
+            mylar_history(
+                &mylar,
+                &serde_json::json!([{"IssueID": "1", "ComicName": "Saga", "Issue_Number": "1",
+                              "DateAdded": old(), "Status": "Snatched"}]),
+            );
+            sab_empty_queue(&sab);
             Mock::given(method("GET"))
                 .and(path("/api"))
                 .and(query_param("mode", "history"))
@@ -1499,34 +1498,37 @@ mod tests {
                         {"nzo_id": "a", "name": "Saga 001", "status": "Failed", "completed": 5, "category": "comics"}
                     ]}
                 })))
-                .mount(&sab)
-                .await;
+                .mount(&sab);
             let m = Mylar::new(&mylar.uri(), "KEY", None);
-            let r = resolve("m", &m, 24, false, DEFAULT_MISSING_AFTER_DAYS, false)
-                .await
-                .unwrap();
+            let r = resolve("m", &m, DRY).await.unwrap();
             assert!(r.dry_run);
             assert_eq!(
                 (r.rows[0].action.as_str(), r.failed, r.errors),
                 ("fail", 0, 0)
             );
-            let r = resolve("m", &m, 24, false, DEFAULT_MISSING_AFTER_DAYS, true)
-                .await
-                .unwrap();
+            let r = resolve(
+                "m",
+                &m,
+                ResolveOptions {
+                    execute: true,
+                    ..DRY
+                },
+            )
+            .await
+            .unwrap();
             assert_eq!((r.failed, r.errors), (0, 1));
             let err = r.rows[0].error.as_deref().unwrap();
             assert!(err.contains("failed_download_handling off"), "{err}");
-            let reqs = mylar.received_requests().await.unwrap();
+            let reqs = mylar.received_requests();
             assert!(reqs.iter().all(|q| q.url.path() != "/failed_handling"));
-        })
+        });
     }
 
     #[test]
     fn missing_sab_settings_are_named() {
         let ini = ConfigIni(
-            [("sab_host", "h")]
-                .into_iter()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
+            std::iter::once(("sab_host", "h"))
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
                 .collect(),
         );
         let err = sab_settings(&ini).unwrap_err().to_string();
@@ -1543,22 +1545,14 @@ mod tests {
             offset: 3,
             limit: 10,
         };
-        let r = build("m", "h", "comics", &history, &[], &[], 24, now(), page);
+        let r =
+            classify_all("m", &sources("h", "comics", &history, &[], &[]), 24, now()).page(page);
         assert_eq!((r.summary.total, r.rows.len(), r.truncated), (5, 2, false));
-        let r = build(
-            "m",
-            "h",
-            "comics",
-            &history,
-            &[],
-            &[],
-            24,
-            now(),
-            Page {
+        let r =
+            classify_all("m", &sources("h", "comics", &history, &[], &[]), 24, now()).page(Page {
                 offset: 0,
                 limit: 0,
-            },
-        );
+            });
         assert_eq!((r.limit, r.rows.len(), r.truncated), (1, 1, true));
     }
 
@@ -1571,7 +1565,7 @@ mod tests {
         let mut pages = 0;
         let (summary, rows) = every_stuck(RESOLVE_CAP, |page| {
             pages += 1;
-            build("m", "h", "comics", &history, &[], &[], 24, now(), page)
+            classify_all("m", &sources("h", "comics", &history, &[], &[]), 24, now()).page(page)
         })
         .unwrap();
         assert_eq!((summary.total, rows.len(), pages), (2_345, 2_345, 3));
@@ -1596,7 +1590,12 @@ mod tests {
             })
             .collect();
         let started = std::time::Instant::now();
-        let classified = classify_all("m", "h", "comics", &history, &[], &slots, 24, now());
+        let classified = classify_all(
+            "m",
+            &sources("h", "comics", &history, &[], &slots),
+            24,
+            now(),
+        );
         let (summary, rows) = every_stuck(RESOLVE_CAP, |page| classified.page(page)).unwrap();
         assert_eq!(
             (summary.total, summary.sab_failed, rows.len()),
@@ -1616,7 +1615,7 @@ mod tests {
             .map(|i| snatch(&i.to_string(), "Saga", &i.to_string(), &at, None))
             .collect();
         let err = every_stuck(1_000, |page| {
-            build("m", "h", "comics", &history, &[], &[], 24, now(), page)
+            classify_all("m", &sources("h", "comics", &history, &[], &[]), 24, now()).page(page)
         })
         .unwrap_err()
         .to_string();

@@ -31,182 +31,215 @@ const KEYS: &[&str] = &[
 ];
 
 const STUCK_SAMPLE: usize = 10;
-pub const MAX_SERIES_LOOKUPS: usize = 50;
+pub(crate) const MAX_SERIES_LOOKUPS: usize = 50;
 
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RetentionCheck {
-    /// Days Mylar sends as newznab `maxage`; indexers drop older posts.
-    pub usenet_retention_days: Option<i64>,
-    /// Posts older than this date are filtered out by the indexer.
-    pub cutoff_date: Option<String>,
-    /// Oldest release (else cover) date among Wanted issues and annuals.
-    pub oldest_wanted_date: Option<String>,
-    /// Wanted issues with a usable date.
-    pub wanted_dated: usize,
-    /// Wanted issues released before `cutoff_date`.
-    pub wanted_before_cutoff: Option<usize>,
-    /// The cutoff hides at least one Wanted issue.
-    pub drift: Option<bool>,
-    /// Smallest retention, in days, whose cutoff reaches `oldest_wanted_date`.
-    pub covering_days: Option<i64>,
+pub(crate) struct RetentionCheck {
+    #[orca(description = "Days Mylar sends as newznab `maxage`; indexers drop older posts.")]
+    pub(crate) usenet_retention_days: Option<i64>,
+    #[orca(description = "Posts older than this date are filtered out by the indexer.")]
+    pub(crate) cutoff_date: Option<String>,
+    #[orca(description = "Oldest release (else cover) date among Wanted issues and annuals.")]
+    pub(crate) oldest_wanted_date: Option<String>,
+    #[orca(description = "Wanted issues with a usable date.")]
+    pub(crate) wanted_dated: usize,
+    #[orca(description = "Wanted issues released before `cutoff_date`.")]
+    pub(crate) wanted_before_cutoff: Option<usize>,
+    #[orca(description = "The cutoff hides at least one Wanted issue.")]
+    pub(crate) drift: Option<bool>,
+    #[orca(
+        description = "Smallest retention, in days, whose cutoff reaches `oldest_wanted_date`."
+    )]
+    pub(crate) covering_days: Option<i64>,
 }
 
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PostProcessingCheck {
-    /// `sabnzbd`, `nzbget`, `blackhole`, `none`, or Mylar's raw value.
-    pub nzb_downloader: Option<String>,
-    pub sab_host: Option<String>,
-    pub sab_api_key_set: Option<bool>,
-    pub sab_category: Option<String>,
-    /// `sab_client_post_processing`: Mylar polls SAB and imports finished jobs.
-    pub completed_download_handling: Option<bool>,
-    /// `sab_to_mylar`: map SAB's storage path onto `sab_directory`.
-    pub sab_to_mylar: Option<bool>,
-    pub sab_directory: Option<String>,
-    pub post_processing: Option<bool>,
-    pub check_folder_enabled: Option<bool>,
-    pub check_folder: Option<String>,
+pub(crate) struct PostProcessingCheck {
+    #[orca(description = "`sabnzbd`, `nzbget`, `blackhole`, `none`, or Mylar's raw value.")]
+    pub(crate) nzb_downloader: Option<String>,
+    pub(crate) sab_host: Option<String>,
+    pub(crate) sab_api_key_set: Option<bool>,
+    pub(crate) sab_category: Option<String>,
+    #[orca(
+        description = "`sab_client_post_processing`: Mylar polls SAB and imports finished jobs."
+    )]
+    pub(crate) completed_download_handling: Option<bool>,
+    #[orca(description = "`sab_to_mylar`: map SAB's storage path onto `sab_directory`.")]
+    pub(crate) sab_to_mylar: Option<bool>,
+    pub(crate) sab_directory: Option<String>,
+    pub(crate) post_processing: Option<bool>,
+    pub(crate) check_folder_enabled: Option<bool>,
+    pub(crate) check_folder: Option<String>,
 }
 
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StuckIssue {
-    pub comic: String,
-    pub issue: String,
-    /// Mylar's local time.
-    pub snatched_at: String,
-    pub provider: Option<String>,
+pub(crate) struct StuckIssue {
+    pub(crate) comic: String,
+    pub(crate) issue: String,
+    #[orca(description = "Mylar's local time.")]
+    pub(crate) snatched_at: String,
+    pub(crate) provider: Option<String>,
 }
 
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StuckSnatched {
-    pub threshold_hours: u32,
-    /// Issues whose latest history row is `Snatched` and older than the threshold.
-    pub count: usize,
-    /// Issues grabbed more than once.
-    pub repeat_grabbed: usize,
-    pub oldest: Option<String>,
-    pub sample: Vec<StuckIssue>,
+pub(crate) struct StuckSnatched {
+    pub(crate) threshold_hours: u32,
+    #[orca(
+        description = "Issues whose latest history row is `Snatched` and older than the threshold."
+    )]
+    pub(crate) count: usize,
+    #[orca(description = "Issues grabbed more than once.")]
+    pub(crate) repeat_grabbed: usize,
+    pub(crate) oldest: Option<String>,
+    pub(crate) sample: Vec<StuckIssue>,
 }
 
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SearchCheck {
-    /// Minutes between provider hits.
-    pub search_delay_minutes: Option<i64>,
-    /// A whole number of at least 1, the only form Mylar honours.
-    pub search_delay_valid: Option<bool>,
+pub(crate) struct SearchCheck {
+    #[orca(description = "Minutes between provider hits.")]
+    pub(crate) search_delay_minutes: Option<i64>,
+    #[orca(description = "A whole number of at least 1, the only form Mylar honours.")]
+    pub(crate) search_delay_valid: Option<bool>,
 }
 
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TorrentCheck {
-    pub torrents_enabled: Option<bool>,
-    pub torrent_search_enabled: Option<bool>,
-    pub torznab_enabled: Option<bool>,
-    /// Configured torrent client name, or Mylar's raw value.
-    pub downloader: Option<String>,
-    /// The selected downloader has its host (or watch dir) set.
-    pub client_configured: Option<bool>,
-    /// Torrent results can be grabbed but have nowhere to go.
-    pub drift: Option<bool>,
+pub(crate) struct TorrentCheck {
+    pub(crate) torrents_enabled: Option<bool>,
+    pub(crate) torrent_search_enabled: Option<bool>,
+    pub(crate) torznab_enabled: Option<bool>,
+    #[orca(description = "Configured torrent client name, or Mylar's raw value.")]
+    pub(crate) downloader: Option<String>,
+    #[orca(description = "The selected downloader has its host (or watch dir) set.")]
+    pub(crate) client_configured: Option<bool>,
+    #[orca(description = "Torrent results can be grabbed but have nowhere to go.")]
+    pub(crate) drift: Option<bool>,
 }
 
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProviderBlock {
-    pub provider: String,
-    pub resume: String,
-    pub reason: Option<String>,
+pub(crate) struct ProviderBlock {
+    pub(crate) provider: String,
+    pub(crate) resume: String,
+    pub(crate) reason: Option<String>,
 }
 
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusReport {
-    pub name: String,
-    pub series: usize,
-    pub wanted: usize,
-    pub retention: RetentionCheck,
-    pub post_processing: PostProcessingCheck,
-    pub stuck_snatched: StuckSnatched,
-    pub search: SearchCheck,
-    pub torrents: TorrentCheck,
-    pub blocked_providers: Vec<ProviderBlock>,
-    pub blocked_providers_error: Option<String>,
-    /// Series audit totals; only present when `deep` was requested.
-    pub audit: Option<ComicAuditSummary>,
-    /// Why the settings table could not be read.
-    pub config_error: Option<String>,
-    /// Settings that could not be read (absent from `config.ini` or table unreadable).
-    pub unknown: Vec<String>,
-    /// Detected drift, one line each.
-    pub findings: Vec<String>,
-    /// Informational lines that do not affect `healthy`.
-    pub notes: Vec<String>,
-    /// No findings and the settings table was readable.
-    pub healthy: bool,
+    pub(crate) name: String,
+    pub(crate) series: usize,
+    pub(crate) wanted: usize,
+    pub(crate) retention: RetentionCheck,
+    pub(crate) post_processing: PostProcessingCheck,
+    pub(crate) stuck_snatched: StuckSnatched,
+    pub(crate) search: SearchCheck,
+    pub(crate) torrents: TorrentCheck,
+    pub(crate) blocked_providers: Vec<ProviderBlock>,
+    pub(crate) blocked_providers_error: Option<String>,
+    #[orca(description = "Series audit totals; only present when `deep` was requested.")]
+    pub(crate) audit: Option<ComicAuditSummary>,
+    #[orca(description = "Why the settings table could not be read.")]
+    pub(crate) config_error: Option<String>,
+    #[orca(
+        description = "Settings that could not be read (absent from `config.ini` or table unreadable)."
+    )]
+    pub(crate) unknown: Vec<String>,
+    #[orca(description = "Detected drift, one line each.")]
+    pub(crate) findings: Vec<String>,
+    #[orca(description = "Informational lines that do not affect `healthy`.")]
+    pub(crate) notes: Vec<String>,
+    #[orca(description = "No findings and the settings table was readable.")]
+    pub(crate) healthy: bool,
 }
 
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ComicAuditSummary {
-    /// Series with an issue `series.want` can queue.
-    pub wantable_series: usize,
-    pub wantable_issues: usize,
-    /// Wantable issues with no IssueID; `series.want` reports them as error rows.
-    pub unqueueable_issues: usize,
-    /// Series with an annual `series.want` can queue.
-    pub wantable_annual_series: usize,
-    pub wantable_annuals: usize,
-    /// Wantable annuals with no IssueID or no number; `series.want` reports them as error rows.
-    pub unqueueable_annuals: usize,
-    /// Series with a whole-number gap that has no issue row.
-    pub gap_series: usize,
-    pub gaps: usize,
-    /// Series whose numbering spans far more than its issue count, so gaps are not listed.
-    pub renumbered_or_sparse: usize,
-    /// Series whose issues could not be read.
-    pub errors: usize,
+pub(crate) struct ComicAuditSummary {
+    #[orca(description = "Series with an issue `series.want` can queue.")]
+    pub(crate) wantable_series: usize,
+    pub(crate) wantable_issues: usize,
+    #[orca(
+        description = "Wantable issues with no IssueID; `series.want` reports them as error rows."
+    )]
+    pub(crate) unqueueable_issues: usize,
+    #[orca(description = "Series with an annual `series.want` can queue.")]
+    pub(crate) wantable_annual_series: usize,
+    pub(crate) wantable_annuals: usize,
+    #[orca(
+        description = "Wantable annuals with no IssueID or no number; `series.want` reports them as error rows."
+    )]
+    pub(crate) unqueueable_annuals: usize,
+    #[orca(description = "Series with a whole-number gap that has no issue row.")]
+    pub(crate) gap_series: usize,
+    pub(crate) gaps: usize,
+    #[orca(
+        description = "Series whose numbering spans far more than its issue count, so gaps are not listed."
+    )]
+    pub(crate) renumbered_or_sparse: usize,
+    #[orca(description = "Series whose issues could not be read.")]
+    pub(crate) errors: usize,
 }
 
-pub async fn status(name: &str, m: &Mylar, stuck_hours: u32, deep: bool) -> Result<StatusReport> {
+pub(crate) async fn status(
+    name: &str,
+    m: &Mylar,
+    stuck_hours: u32,
+    deep: bool,
+) -> Result<StatusReport> {
     let index = m.index().await?;
     let wanted = m.wanted().await?;
     let history = current(m, m.history().await?, stuck_hours, Timestamp::now()).await?;
     let config = m.config().await;
     let blocks = m.blocked_providers().await;
-    let audit = match deep {
-        true => Some(crate::series::audit_index(name, m, &index, None).await?),
-        false => None,
+    let audit = if deep {
+        Some(crate::series::audit_index(name, m, &index, None).await?)
+    } else {
+        None
     };
     Ok(build(
         name,
-        index.len(),
-        &wanted,
-        &history,
-        config,
-        audit.as_ref(),
+        Reads {
+            series: index.len(),
+            wanted: &wanted,
+            history: &history,
+            config,
+            audit: audit.as_ref(),
+            blocks,
+        },
         stuck_hours,
         Timestamp::now(),
-        blocks,
     ))
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn build(
+pub(crate) struct Reads<'a> {
+    pub(crate) series: usize,
+    pub(crate) wanted: &'a Wanted,
+    pub(crate) history: &'a [Snatch],
+    pub(crate) config: Result<ConfigIni>,
+    pub(crate) audit: Option<&'a AuditReport>,
+    pub(crate) blocks: Result<Vec<BlockedProvider>>,
+}
+
+pub(crate) fn build(
     name: &str,
-    series: usize,
-    wanted: &Wanted,
-    history: &[Snatch],
-    config: Result<ConfigIni>,
-    audit: Option<&AuditReport>,
+    reads: Reads<'_>,
     stuck_hours: u32,
     now: Timestamp,
-    blocks: Result<Vec<BlockedProvider>>,
 ) -> StatusReport {
+    let Reads {
+        series,
+        wanted,
+        history,
+        config,
+        audit,
+        blocks,
+    } = reads;
     let (ini, config_error) = match config {
         Ok(ini) => (ini, None),
         Err(e) => (ConfigIni::default(), Some(e.to_string())),
@@ -214,7 +247,7 @@ pub fn build(
     let unknown: Vec<String> = KEYS
         .iter()
         .filter(|k| !ini.has(k))
-        .map(|k| k.to_string())
+        .map(ToString::to_string)
         .collect();
 
     let issues: Vec<&WantedIssue> = wanted.issues.iter().chain(&wanted.annuals).collect();
@@ -224,51 +257,9 @@ pub fn build(
     let search = search(&ini);
     let torrents = torrents(&ini);
 
-    let mut findings = Vec::new();
-    if retention.drift == Some(true) {
-        findings.push(format!(
-            "usenet_retention={} sends maxage={} so indexers drop posts before {}; {} of {} \
-             dated Wanted issues were released before that; mylar3.configure raises it to {} \
-             (--dry-run previews)",
-            retention.usenet_retention_days.unwrap_or_default(),
-            retention.usenet_retention_days.unwrap_or_default(),
-            retention.cutoff_date.as_deref().unwrap_or("?"),
-            retention.wanted_before_cutoff.unwrap_or_default(),
-            retention.wanted_dated,
-            retention.covering_days.unwrap_or_default(),
-        ));
-    }
+    let mut findings: Vec<String> = retention_finding(&retention).into_iter().collect();
     findings.extend(post_processing_findings(&ini, &post_processing));
-    if stuck_snatched.count > 0 {
-        findings.push(format!(
-            "{} issues stuck at Snatched for more than {}h (oldest {}); \
-             mylar3.snatched.resolve fails the dead grabs",
-            stuck_snatched.count,
-            stuck_hours,
-            stuck_snatched.oldest.as_deref().unwrap_or("?"),
-        ));
-    }
-    if stuck_snatched.repeat_grabbed > 0 {
-        let cause = if ini.flag("failed_download_handling") == Some(false) {
-            "failed_download_handling is off, so Mylar keeps no failed list and re-grabs the \
-             same release; mylar3.configure turns it on (--dry-run \
-             previews)"
-        } else {
-            "earlier grabs never imported and were not failed, so their releases stay \
-             eligible; mylar3.snatched.resolve fails them"
-        };
-        findings.push(format!(
-            "{} issues grabbed more than once: {cause}",
-            stuck_snatched.repeat_grabbed,
-        ));
-    }
-    if ini.flag("failed_download_handling") == Some(false) && stuck_snatched.repeat_grabbed == 0 {
-        findings.push(
-            "failed_download_handling is off: a failed download leaves the release eligible \
-             and Mylar grabs it again"
-                .into(),
-        );
-    }
+    findings.extend(grab_findings(&ini, &stuck_snatched, stuck_hours));
     if search.search_delay_valid == Some(false) {
         findings.push(format!(
             "search_delay={} is not a whole number of minutes >= 1",
@@ -302,7 +293,7 @@ pub fn build(
     }
 
     StatusReport {
-        name: name.to_string(),
+        name: name.to_owned(),
         series,
         wanted: issues.len(),
         healthy: findings.is_empty() && config_error.is_none(),
@@ -319,6 +310,57 @@ pub fn build(
         findings,
         notes,
     }
+}
+
+fn retention_finding(retention: &RetentionCheck) -> Option<String> {
+    (retention.drift == Some(true)).then(|| {
+        format!(
+            "usenet_retention={} sends maxage={} so indexers drop posts before {}; {} of {} \
+             dated Wanted issues were released before that; mylar3.configure raises it to {} \
+             (--dry-run previews)",
+            retention.usenet_retention_days.unwrap_or_default(),
+            retention.usenet_retention_days.unwrap_or_default(),
+            retention.cutoff_date.as_deref().unwrap_or("?"),
+            retention.wanted_before_cutoff.unwrap_or_default(),
+            retention.wanted_dated,
+            retention.covering_days.unwrap_or_default(),
+        )
+    })
+}
+
+fn grab_findings(ini: &ConfigIni, stuck_snatched: &StuckSnatched, stuck_hours: u32) -> Vec<String> {
+    let mut findings = Vec::new();
+    if stuck_snatched.count > 0 {
+        findings.push(format!(
+            "{} issues stuck at Snatched for more than {}h (oldest {}); \
+             mylar3.snatched.resolve fails the dead grabs",
+            stuck_snatched.count,
+            stuck_hours,
+            stuck_snatched.oldest.as_deref().unwrap_or("?"),
+        ));
+    }
+    if stuck_snatched.repeat_grabbed > 0 {
+        let cause = if ini.flag("failed_download_handling") == Some(false) {
+            "failed_download_handling is off, so Mylar keeps no failed list and re-grabs the \
+             same release; mylar3.configure turns it on (--dry-run \
+             previews)"
+        } else {
+            "earlier grabs never imported and were not failed, so their releases stay \
+             eligible; mylar3.snatched.resolve fails them"
+        };
+        findings.push(format!(
+            "{} issues grabbed more than once: {cause}",
+            stuck_snatched.repeat_grabbed,
+        ));
+    }
+    if ini.flag("failed_download_handling") == Some(false) && stuck_snatched.repeat_grabbed == 0 {
+        findings.push(
+            "failed_download_handling is off: a failed download leaves the release eligible \
+             and Mylar grabs it again"
+                .into(),
+        );
+    }
+    findings
 }
 
 fn active_blocks(blocks: Vec<BlockedProvider>, now: Timestamp) -> Vec<ProviderBlock> {
@@ -429,17 +471,20 @@ fn summarize(
     summary
 }
 
-pub fn issue_date(i: &WantedIssue) -> Option<String> {
+pub(crate) fn issue_date(i: &WantedIssue) -> Option<String> {
     [&i.release_date, &i.issue_date]
         .into_iter()
         .flatten()
         .map(|d| d.trim())
         .find(|d| {
             d.len() >= 10
-                && d.as_bytes()[..4].iter().all(u8::is_ascii_digit)
+                && d.as_bytes()
+                    .get(..4)
+                    .is_some_and(|y| y.iter().all(u8::is_ascii_digit))
                 && !d.starts_with("0000")
         })
-        .map(|d| d[..10].to_string())
+        .and_then(|d| d.get(..10))
+        .map(str::to_owned)
 }
 
 fn retention(ini: &ConfigIni, issues: &[&WantedIssue], now: Timestamp) -> RetentionCheck {
@@ -447,8 +492,8 @@ fn retention(ini: &ConfigIni, issues: &[&WantedIssue], now: Timestamp) -> Retent
     let dates: Vec<String> = issues.iter().filter_map(|i| issue_date(i)).collect();
     let oldest_wanted_date = dates.iter().min().cloned();
     let cutoff_date = days
-        .filter(|d| *d >= 0)
-        .map(|d| now.minus(Duration::from_secs(d as u64 * 86_400)).date());
+        .and_then(|d| u64::try_from(d).ok())
+        .map(|d| now.minus(Duration::from_secs(d * 86_400)).date());
     let wanted_before_cutoff = cutoff_date
         .as_ref()
         .map(|c| dates.iter().filter(|d| d.as_str() < c.as_str()).count());
@@ -465,15 +510,14 @@ fn retention(ini: &ConfigIni, issues: &[&WantedIssue], now: Timestamp) -> Retent
     }
 }
 
-/// Days back from `now` to the start of `date` (`YYYY-MM-DD`, a `00` month or day read as `01`), plus one so the cutoff lands before it.
-pub fn covering_days(date: &str, now: Timestamp) -> Option<i64> {
+pub(crate) fn covering_days(date: &str, now: Timestamp) -> Option<i64> {
     let mut parts = date.splitn(3, '-');
     let (y, m, d) = (parts.next()?, parts.next()?, parts.next()?);
     let unzero = |p: &str| {
         if p == "00" {
-            "01".to_string()
+            "01".to_owned()
         } else {
-            p.to_string()
+            p.to_owned()
         }
     };
     let day =
@@ -495,17 +539,17 @@ fn nzb_downloader_name(v: i64) -> String {
 fn post_processing(ini: &ConfigIni) -> PostProcessingCheck {
     PostProcessingCheck {
         nzb_downloader: ini.int("nzb_downloader").map(nzb_downloader_name),
-        sab_host: ini.get("sab_host").map(str::to_string),
+        sab_host: ini.get("sab_host").map(str::to_owned),
         sab_api_key_set: ini
             .has("sab_apikey")
             .then(|| ini.get("sab_apikey").is_some()),
-        sab_category: ini.get("sab_category").map(str::to_string),
+        sab_category: ini.get("sab_category").map(str::to_owned),
         completed_download_handling: ini.flag("sab_client_post_processing"),
         sab_to_mylar: ini.flag("sab_to_mylar"),
-        sab_directory: ini.get("sab_directory").map(str::to_string),
+        sab_directory: ini.get("sab_directory").map(str::to_owned),
         post_processing: ini.flag("post_processing"),
         check_folder_enabled: ini.flag("enable_check_folder"),
-        check_folder: ini.get("check_folder").map(str::to_string),
+        check_folder: ini.get("check_folder").map(str::to_owned),
     }
 }
 
@@ -557,11 +601,9 @@ fn post_processing_findings(ini: &ConfigIni, pp: &PostProcessingCheck) -> Vec<St
     out
 }
 
-/// Mylar stores `DateAdded` in its host's local time and its API exposes no timezone, so the
-/// cutoff is shifted back by the most negative UTC offset (UTC-12), the earliest any local clock reads.
-const MAX_NEGATIVE_UTC_OFFSET: Duration = Duration::from_secs(12 * 3600);
+const MAX_NEGATIVE_UTC_OFFSET: Duration = Duration::from_hours(12);
 
-pub fn earliest_mylar_local_time(t: Timestamp) -> String {
+pub(crate) fn earliest_mylar_local_time(t: Timestamp) -> String {
     mylar_time(t.minus(MAX_NEGATIVE_UTC_OFFSET))
 }
 
@@ -569,13 +611,12 @@ fn mylar_time(t: Timestamp) -> String {
     t.to_rfc3339()
         .replacen('T', " ", 1)
         .trim_end_matches('Z')
-        .to_string()
+        .to_owned()
 }
 
-/// Issues and annuals of each series read, keyed by comic id.
-pub type SeriesIssues = HashMap<String, Vec<IssueState>>;
+pub(crate) type SeriesIssues = HashMap<String, Vec<IssueState>>;
 
-pub async fn current(
+pub(crate) async fn current(
     m: &Mylar,
     history: Vec<Snatch>,
     stuck_hours: u32,
@@ -584,7 +625,7 @@ pub async fn current(
     Ok(current_with_series(m, history, stuck_hours, now).await?.0)
 }
 
-pub async fn current_with_series(
+pub(crate) async fn current_with_series(
     m: &Mylar,
     history: Vec<Snatch>,
     stuck_hours: u32,
@@ -621,7 +662,7 @@ fn drop_moved_on(history: Vec<Snatch>, moved_on: &BTreeSet<String>) -> Vec<Snatc
         .collect()
 }
 
-pub fn stuck_snatches(
+pub(crate) fn stuck_snatches(
     history: &[Snatch],
     threshold_hours: u32,
     now: Timestamp,
@@ -652,7 +693,7 @@ pub fn stuck_snatches(
     (stuck, grabs)
 }
 
-pub fn stuck(history: &[Snatch], threshold_hours: u32, now: Timestamp) -> StuckSnatched {
+pub(crate) fn stuck(history: &[Snatch], threshold_hours: u32, now: Timestamp) -> StuckSnatched {
     let (stuck, grabs) = stuck_snatches(history, threshold_hours, now);
     StuckSnatched {
         threshold_hours,
@@ -771,7 +812,7 @@ mod tests {
                 .to_rfc3339()
                 .replacen('T', " ", 1)
                 .trim_end_matches('Z')
-                .to_string();
+                .to_owned();
             assert!(cutoff <= local, "offset {hours}h: {cutoff} > {local}");
         }
     }
@@ -821,14 +862,16 @@ mod tests {
         };
         let s = build(
             "m",
-            3,
-            &wanted,
-            &[],
-            Ok(ini(&[("usenet_retention", "3500")])),
-            None,
+            Reads {
+                series: 3,
+                wanted: &wanted,
+                history: &[],
+                config: Ok(ini(&[("usenet_retention", "3500")])),
+                audit: None,
+                blocks: Ok(Vec::new()),
+            },
             24,
             now(),
-            Ok(Vec::new()),
         );
         assert_eq!(s.retention.cutoff_date.as_deref(), Some("2017-03-06"));
         assert_eq!(
@@ -845,27 +888,31 @@ mod tests {
 
         let s = build(
             "m",
-            3,
-            &wanted,
-            &[],
-            Ok(ini(&[("usenet_retention", "10141")])),
-            None,
+            Reads {
+                series: 3,
+                wanted: &wanted,
+                history: &[],
+                config: Ok(ini(&[("usenet_retention", "10141")])),
+                audit: None,
+                blocks: Ok(Vec::new()),
+            },
             24,
             now(),
-            Ok(Vec::new()),
         );
         assert_eq!(s.retention.drift, Some(false));
 
         let s = build(
             "m",
-            3,
-            &wanted,
-            &[],
-            Ok(ini(&[("usenet_retention", "12000")])),
-            None,
+            Reads {
+                series: 3,
+                wanted: &wanted,
+                history: &[],
+                config: Ok(ini(&[("usenet_retention", "12000")])),
+                audit: None,
+                blocks: Ok(Vec::new()),
+            },
             24,
             now(),
-            Ok(Vec::new()),
         );
         assert_eq!(s.retention.drift, Some(false));
     }
@@ -886,14 +933,16 @@ mod tests {
         };
         let s = build(
             "m",
-            1,
-            &wanted,
-            &[],
-            Err(anyhow!("forms login")),
-            None,
+            Reads {
+                series: 1,
+                wanted: &wanted,
+                history: &[],
+                config: Err(anyhow!("forms login")),
+                audit: None,
+                blocks: Ok(Vec::new()),
+            },
             24,
             now(),
-            Ok(Vec::new()),
         );
         assert_eq!(s.config_error.as_deref(), Some("forms login"));
         assert_eq!(s.unknown.len(), KEYS.len());
@@ -921,14 +970,16 @@ mod tests {
         ];
         let s = build(
             "m",
-            0,
-            &Wanted::default(),
-            &history,
-            Ok(ini(&[])),
-            None,
+            Reads {
+                series: 0,
+                wanted: &Wanted::default(),
+                history: &history,
+                config: Ok(ini(&[])),
+                audit: None,
+                blocks: Ok(Vec::new()),
+            },
             24,
             now(),
-            Ok(Vec::new()),
         );
         assert_eq!(s.stuck_snatched.count, 1);
         assert_eq!(s.stuck_snatched.repeat_grabbed, 1);
@@ -939,14 +990,16 @@ mod tests {
         assert_eq!(s.stuck_snatched.sample[0].comic, "C1");
         let s = build(
             "m",
-            0,
-            &Wanted::default(),
-            &history,
-            Ok(ini(&[])),
-            None,
+            Reads {
+                series: 0,
+                wanted: &Wanted::default(),
+                history: &history,
+                config: Ok(ini(&[])),
+                audit: None,
+                blocks: Ok(Vec::new()),
+            },
             1,
             now(),
-            Ok(Vec::new()),
         );
         assert_eq!(s.stuck_snatched.count, 2);
     }
@@ -967,14 +1020,16 @@ mod tests {
         let at = |fdh: &str| {
             build(
                 "m",
-                0,
-                &Wanted::default(),
-                &history,
-                Ok(ini(&[("failed_download_handling", fdh)])),
-                None,
+                Reads {
+                    series: 0,
+                    wanted: &Wanted::default(),
+                    history: &history,
+                    config: Ok(ini(&[("failed_download_handling", fdh)])),
+                    audit: None,
+                    blocks: Ok(Vec::new()),
+                },
                 24,
                 now(),
-                Ok(Vec::new()),
             )
         };
         let s = at("False");
@@ -987,14 +1042,16 @@ mod tests {
         assert!(s.findings[0].contains("not failed"));
         let s = build(
             "m",
-            0,
-            &Wanted::default(),
-            &[],
-            Ok(ini(&[("failed_download_handling", "False")])),
-            None,
+            Reads {
+                series: 0,
+                wanted: &Wanted::default(),
+                history: &[],
+                config: Ok(ini(&[("failed_download_handling", "False")])),
+                audit: None,
+                blocks: Ok(Vec::new()),
+            },
             24,
             now(),
-            Ok(Vec::new()),
         );
         assert!(s.findings[0].starts_with("failed_download_handling is off"));
     }
@@ -1013,14 +1070,16 @@ mod tests {
         ]);
         let s = build(
             "m",
-            0,
-            &Wanted::default(),
-            &[],
-            Ok(off),
-            None,
+            Reads {
+                series: 0,
+                wanted: &Wanted::default(),
+                history: &[],
+                config: Ok(off),
+                audit: None,
+                blocks: Ok(Vec::new()),
+            },
             24,
             now(),
-            Ok(Vec::new()),
         );
         assert_eq!(s.post_processing.nzb_downloader.as_deref(), Some("sabnzbd"));
         assert_eq!(s.post_processing.sab_api_key_set, Some(true));
@@ -1033,14 +1092,16 @@ mod tests {
         let none = ini(&[("newznab", "True"), ("nzb_downloader", "3")]);
         let s = build(
             "m",
-            0,
-            &Wanted::default(),
-            &[],
-            Ok(none),
-            None,
+            Reads {
+                series: 0,
+                wanted: &Wanted::default(),
+                history: &[],
+                config: Ok(none),
+                audit: None,
+                blocks: Ok(Vec::new()),
+            },
             24,
             now(),
-            Ok(Vec::new()),
         );
         assert!(s.findings.iter().any(|f| f.contains("no search providers")));
     }
@@ -1049,27 +1110,31 @@ mod tests {
     fn search_delay_validity() {
         let ok = build(
             "m",
-            0,
-            &Wanted::default(),
-            &[],
-            Ok(ini(&[("search_delay", "5")])),
-            None,
+            Reads {
+                series: 0,
+                wanted: &Wanted::default(),
+                history: &[],
+                config: Ok(ini(&[("search_delay", "5")])),
+                audit: None,
+                blocks: Ok(Vec::new()),
+            },
             24,
             now(),
-            Ok(Vec::new()),
         );
         assert_eq!(ok.search.search_delay_minutes, Some(5));
         assert_eq!(ok.search.search_delay_valid, Some(true));
         let bad = build(
             "m",
-            0,
-            &Wanted::default(),
-            &[],
-            Ok(ini(&[("search_delay", "5.0")])),
-            None,
+            Reads {
+                series: 0,
+                wanted: &Wanted::default(),
+                history: &[],
+                config: Ok(ini(&[("search_delay", "5.0")])),
+                audit: None,
+                blocks: Ok(Vec::new()),
+            },
             24,
             now(),
-            Ok(Vec::new()),
         );
         assert_eq!(bad.search.search_delay_valid, Some(false));
     }
@@ -1085,14 +1150,16 @@ mod tests {
         ]);
         let s = build(
             "m",
-            0,
-            &Wanted::default(),
-            &[],
-            Ok(cfg),
-            None,
+            Reads {
+                series: 0,
+                wanted: &Wanted::default(),
+                history: &[],
+                config: Ok(cfg),
+                audit: None,
+                blocks: Ok(Vec::new()),
+            },
             24,
             now(),
-            Ok(Vec::new()),
         );
         assert_eq!(s.torrents.downloader.as_deref(), Some("qbittorrent"));
         assert_eq!(s.torrents.client_configured, Some(false));
@@ -1107,14 +1174,16 @@ mod tests {
         ]);
         let s = build(
             "m",
-            0,
-            &Wanted::default(),
-            &[],
-            Ok(cfg),
-            None,
+            Reads {
+                series: 0,
+                wanted: &Wanted::default(),
+                history: &[],
+                config: Ok(cfg),
+                audit: None,
+                blocks: Ok(Vec::new()),
+            },
             24,
             now(),
-            Ok(Vec::new()),
         );
         assert_eq!(s.torrents.drift, Some(false));
     }
@@ -1125,7 +1194,7 @@ mod tests {
             use crate::mock::matchers::{method, path, query_param};
             use crate::mock::{Mock, MockServer, ResponseTemplate};
             use plugin_toolkit::serde_json;
-            let server = MockServer::start().await;
+            let server = MockServer::start();
             Mock::given(method("GET"))
                 .and(path("/api"))
                 .and(query_param("cmd", "getComic"))
@@ -1136,8 +1205,7 @@ mod tests {
                         {"id": "1", "status": "Wanted"}, {"id": "2", "status": "Snatched"}
                     ], "annuals": [{"id": "3", "status": "Downloaded"}]}
                 })))
-                .mount(&server)
-                .await;
+                .mount(&server);
             let m = Mylar::new(&server.uri(), "KEY", None);
             let at = "2020-01-01 00:00:00";
             let history = vec![
@@ -1149,7 +1217,7 @@ mod tests {
             let s = stuck(&kept, 24, now());
             assert_eq!(s.count, 1);
             assert_eq!(s.sample[0].comic, "C2");
-        })
+        });
     }
 
     #[test]
@@ -1158,15 +1226,14 @@ mod tests {
             use crate::mock::matchers::{method, path, query_param};
             use crate::mock::{Mock, MockServer, ResponseTemplate};
             use plugin_toolkit::serde_json;
-            let server = MockServer::start().await;
+            let server = MockServer::start();
             Mock::given(method("GET"))
                 .and(path("/api"))
                 .and(query_param("cmd", "getComic"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                     "success": true, "data": {"comic": [], "issues": [], "annuals": []}
                 })))
-                .mount(&server)
-                .await;
+                .mount(&server);
             let m = Mylar::new(&server.uri(), "KEY", None);
             let history: Vec<Snatch> = (0..MAX_SERIES_LOOKUPS * 2)
                 .map(|i| Snatch {
@@ -1176,14 +1243,11 @@ mod tests {
                 .collect();
             let kept = current(&m, history, 24, now()).await.unwrap();
             assert_eq!(kept.len(), MAX_SERIES_LOOKUPS * 2);
-            assert_eq!(
-                server.received_requests().await.unwrap().len(),
-                MAX_SERIES_LOOKUPS
-            );
-        })
+            assert_eq!(server.received_requests().len(), MAX_SERIES_LOOKUPS);
+        });
     }
 
-    async fn fleet(server: &crate::mock::MockServer, comic_ok: bool) {
+    fn fleet(server: &crate::mock::MockServer, comic_ok: bool) {
         use crate::mock::matchers::{method, path, query_param};
         use crate::mock::{Mock, ResponseTemplate};
         use plugin_toolkit::serde_json::json;
@@ -1199,11 +1263,10 @@ mod tests {
                     ResponseTemplate::new(200)
                         .set_body_json(json!({"success": true, "data": data})),
                 )
-                .mount(server)
-                .await;
+                .mount(server);
         }
-        let comic = match comic_ok {
-            true => ResponseTemplate::new(200).set_body_json(json!({
+        let comic = if comic_ok {
+            ResponseTemplate::new(200).set_body_json(json!({
                 "success": true,
                 "data": {"comic": [{"id": "1", "totalIssues": 150}], "issues": [
                     {"id": "a", "number": "1", "status": "Downloaded"},
@@ -1211,24 +1274,22 @@ mod tests {
                     {"id": "c", "number": "4", "status": "Downloaded"},
                     {"id": "d", "number": "150", "status": "Downloaded"}
                 ]}
-            })),
-            false => ResponseTemplate::new(200).set_body_json(json!({
+            }))
+        } else {
+            ResponseTemplate::new(200).set_body_json(json!({
                 "success": false, "error": {"message": "boom"}
-            })),
+            }))
         };
         Mock::given(method("GET"))
             .and(path("/api"))
             .and(query_param("cmd", "getComic"))
             .respond_with(comic)
-            .mount(server)
-            .await;
+            .mount(server);
     }
 
-    async fn calls(server: &crate::mock::MockServer, cmd: &str) -> usize {
+    fn calls(server: &crate::mock::MockServer, cmd: &str) -> usize {
         server
             .received_requests()
-            .await
-            .unwrap()
             .iter()
             .filter(|r| r.url.query_pairs().any(|(k, v)| k == "cmd" && v == cmd))
             .count()
@@ -1237,43 +1298,42 @@ mod tests {
     #[test]
     fn shallow_status_skips_the_series_audit() {
         crate::mock::run(async {
-            let server = crate::mock::MockServer::start().await;
-            fleet(&server, true).await;
+            let server = crate::mock::MockServer::start();
+            fleet(&server, true);
             let m = Mylar::new(&server.uri(), "KEY", None);
             let s = status("m", &m, 24, false).await.unwrap();
             assert_eq!(s.audit, None);
-            assert_eq!(calls(&server, "getComic").await, 0);
-            assert_eq!(calls(&server, "getIndex").await, 1);
-        })
+            assert_eq!(calls(&server, "getComic"), 0);
+            assert_eq!(calls(&server, "getIndex"), 1);
+        });
     }
 
     #[test]
     fn deep_status_counts_wantable_issues_and_reuses_the_index() {
         crate::mock::run(async {
-            let server = crate::mock::MockServer::start().await;
-            fleet(&server, true).await;
+            let server = crate::mock::MockServer::start();
+            fleet(&server, true);
             let m = Mylar::new(&server.uri(), "KEY", None);
             let s = status("m", &m, 24, true).await.unwrap();
             let a = s.audit.unwrap();
             assert_eq!((a.wantable_series, a.wantable_issues), (1, 1));
-            // getIndex has no totalIssues; getComic's 150 keeps 1..150 from reading as sparse.
             assert_eq!((a.gap_series, a.gaps, a.errors), (1, 146, 0));
             assert_eq!(a.renumbered_or_sparse, 0);
-            assert_eq!(calls(&server, "getComic").await, 1);
-            assert_eq!(calls(&server, "getIndex").await, 1);
+            assert_eq!(calls(&server, "getComic"), 1);
+            assert_eq!(calls(&server, "getIndex"), 1);
             assert!(s
                 .findings
                 .iter()
                 .any(|f| f.starts_with("1 series have 1 issues") && f.contains("series.want")));
             assert!(s.notes.iter().any(|n| n.contains("146 numbering gaps")));
-        })
+        });
     }
 
     #[test]
     fn deep_status_surfaces_audit_errors() {
         crate::mock::run(async {
-            let server = crate::mock::MockServer::start().await;
-            fleet(&server, false).await;
+            let server = crate::mock::MockServer::start();
+            fleet(&server, false);
             let m = Mylar::new(&server.uri(), "KEY", None);
             let s = status("m", &m, 24, true).await.unwrap();
             assert_eq!(s.audit.unwrap().errors, 1);
@@ -1282,7 +1342,23 @@ mod tests {
                 .findings
                 .iter()
                 .any(|f| f.contains("could not be audited")));
-        })
+        });
+    }
+
+    fn status_with(audit: Option<&AuditReport>) -> StatusReport {
+        build(
+            "m",
+            Reads {
+                series: 1,
+                wanted: &Wanted::default(),
+                history: &[],
+                config: Ok(ini(&[])),
+                audit,
+                blocks: Ok(Vec::new()),
+            },
+            24,
+            now(),
+        )
     }
 
     fn audit_of(issues: &[(&str, &str)]) -> AuditReport {
@@ -1304,31 +1380,11 @@ mod tests {
     #[test]
     fn gaps_alone_keep_status_healthy() {
         let a = audit_of(&[("1", "Downloaded"), ("3", "Downloaded")]);
-        let s = build(
-            "m",
-            1,
-            &Wanted::default(),
-            &[],
-            Ok(ini(&[])),
-            Some(&a),
-            24,
-            now(),
-            Ok(Vec::new()),
-        );
+        let s = status_with(Some(&a));
         assert_eq!(s.audit.as_ref().unwrap().gaps, 1);
         assert_eq!(s.notes.len(), 1);
         assert!(s.findings.iter().all(|f| !f.contains("series.want")));
-        let clean = build(
-            "m",
-            1,
-            &Wanted::default(),
-            &[],
-            Ok(ini(&[])),
-            None,
-            24,
-            now(),
-            Ok(Vec::new()),
-        );
+        let clean = status_with(None);
         assert_eq!(s.findings, clean.findings);
         assert_eq!(s.healthy, clean.healthy);
     }
@@ -1336,26 +1392,16 @@ mod tests {
     #[test]
     fn wantable_issues_make_status_unhealthy() {
         let a = audit_of(&[("1", "Downloaded"), ("2", "Wanted")]);
-        let s = build(
-            "m",
-            1,
-            &Wanted::default(),
-            &[],
-            Ok(ini(&[])),
-            Some(&a),
-            24,
-            now(),
-            Ok(Vec::new()),
-        );
+        let s = status_with(Some(&a));
         assert!(!s.healthy);
         assert!(s.notes.is_empty());
     }
 
     fn row(id: Option<&str>, n: Option<&str>, st: &str) -> IssueState {
         IssueState {
-            id: id.map(str::to_string),
-            number: n.map(str::to_string),
-            status: Some(st.to_string()),
+            id: id.map(str::to_owned),
+            number: n.map(str::to_owned),
+            status: Some(st.to_owned()),
         }
     }
 
@@ -1370,17 +1416,7 @@ mod tests {
             vec![crate::series::audit_series("1", None, None, &issues, &[])],
             Vec::new(),
         );
-        let s = build(
-            "m",
-            1,
-            &Wanted::default(),
-            &[],
-            Ok(ini(&[])),
-            Some(&a),
-            24,
-            now(),
-            Ok(Vec::new()),
-        );
+        let s = status_with(Some(&a));
         let sum = s.audit.as_ref().unwrap();
         assert_eq!(
             (
@@ -1414,17 +1450,7 @@ mod tests {
             )],
             Vec::new(),
         );
-        let s = build(
-            "m",
-            1,
-            &Wanted::default(),
-            &[],
-            Ok(ini(&[])),
-            Some(&a),
-            24,
-            now(),
-            Ok(Vec::new()),
-        );
+        let s = status_with(Some(&a));
         let sum = s.audit.as_ref().unwrap();
         assert_eq!((sum.wantable_series, sum.wantable_issues), (0, 0));
         assert_eq!(
@@ -1448,17 +1474,7 @@ mod tests {
     #[test]
     fn renumbered_series_is_a_note_not_a_finding() {
         let a = audit_of(&[("1", "Downloaded"), ("500", "Downloaded")]);
-        let s = build(
-            "m",
-            1,
-            &Wanted::default(),
-            &[],
-            Ok(ini(&[])),
-            Some(&a),
-            24,
-            now(),
-            Ok(Vec::new()),
-        );
+        let s = status_with(Some(&a));
         assert_eq!(s.audit.as_ref().unwrap().renumbered_or_sparse, 1);
         assert_eq!(s.audit.as_ref().unwrap().gaps, 0);
         assert!(s
@@ -1480,14 +1496,16 @@ mod tests {
         let at = Timestamp::parse_rfc3339("2026-12-08T15:00:00Z").unwrap();
         build(
             "m",
-            0,
-            &Wanted::default(),
-            &[],
-            Ok(ini(&[])),
-            None,
+            Reads {
+                series: 0,
+                wanted: &Wanted::default(),
+                history: &[],
+                config: Ok(ini(&[])),
+                audit: None,
+                blocks,
+            },
             24,
             at,
-            blocks,
         )
     }
 
@@ -1537,14 +1555,16 @@ mod tests {
     fn blocklist_auth_failure_is_reported_once_via_config_error() {
         let s = build(
             "m",
-            0,
-            &Wanted::default(),
-            &[],
-            Err(anyhow!("forms login")),
-            None,
+            Reads {
+                series: 0,
+                wanted: &Wanted::default(),
+                history: &[],
+                config: Err(anyhow!("forms login")),
+                audit: None,
+                blocks: Err(WebUiError::FormsLogin("mylar /blockProviders".into()).into()),
+            },
             24,
             now(),
-            Err(WebUiError::FormsLogin("mylar /blockProviders".into()).into()),
         );
         assert!(s.config_error.is_some());
         assert_eq!(s.blocked_providers_error, None);

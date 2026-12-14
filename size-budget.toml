@@ -1,0 +1,3 @@
+[size-check]
+size-pct = 55
+reason = "orca-plugin-toolkit 0.2.9 enables orca-utils scrub_text unconditionally, linking regex (regex-automata, regex-syntax, aho-corasick: ~0.5 MiB .text plus tables); 2.73 -> 4.02 MiB, under the 20 MiB budget. Remove once a release containing this becomes the baseline."

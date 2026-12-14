@@ -2,13 +2,13 @@ const PREFIX: &str = "^~$z$";
 const SALT_LEN: usize = 8;
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-pub fn encode(secret: &str) -> Result<String, getrandom::Error> {
+pub(crate) fn encode(secret: &str) -> Result<String, getrandom::Error> {
     let mut salt = [0u8; SALT_LEN];
     getrandom::fill(&mut salt)?;
     Ok(encode_with_salt(secret, salt))
 }
 
-pub fn decode(stored: &str) -> Option<String> {
+pub(crate) fn decode(stored: &str) -> Option<String> {
     let mut bytes = base64_decode(stored.strip_prefix(PREFIX)?)?;
     let len = bytes.len().checked_sub(SALT_LEN)?;
     bytes.truncate(len);
@@ -30,7 +30,8 @@ pub(crate) fn base64_encode(bytes: &[u8]) -> String {
             .fold(0u32, |acc, (i, &b)| acc | u32::from(b) << (16 - 8 * i));
         for i in 0..4 {
             if i <= chunk.len() {
-                out.push(ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char);
+                let sextet = usize::try_from((n >> (18 - 6 * i)) & 63).unwrap_or_default();
+                out.push(ALPHABET.get(sextet).map_or('=', |&b| char::from(b)));
             } else {
                 out.push('=');
             }
@@ -50,12 +51,13 @@ fn base64_decode(s: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(s.len() / 4 * 3);
     let (mut acc, mut bits) = (0u32, 0u32);
     for c in body.bytes() {
-        let v = ALPHABET.iter().position(|&a| a == c)? as u32;
+        let v = u32::try_from(ALPHABET.iter().position(|&a| a == c)?).ok()?;
         acc = (acc << 6) | v;
         bits += 6;
         if bits >= 8 {
             bits -= 8;
-            out.push((acc >> bits) as u8);
+            let [low, ..] = (acc >> bits).to_le_bytes();
+            out.push(low);
         }
     }
     if acc & ((1 << bits) - 1) != 0 {

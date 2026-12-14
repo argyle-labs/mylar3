@@ -1,22 +1,23 @@
 use std::cell::RefCell;
 use std::future::Future;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use plugin_toolkit::abi::{HttpRequest, HttpResponse};
-use plugin_toolkit::serde_json::{self, Value};
+use plugin_toolkit::serde::Serialize;
+use plugin_toolkit::serde_json;
 use url::Url;
 
 thread_local! {
-    static SERVERS: RefCell<Vec<Rc<RefCell<State>>>> = const { RefCell::new(Vec::new()) };
+    static SERVERS: RefCell<Vec<Arc<Mutex<State>>>> = const { RefCell::new(Vec::new()) };
 }
 
-pub fn run<T>(fut: impl Future<Output = T>) -> T {
+pub(crate) fn run<T>(fut: impl Future<Output = T>) -> T {
     let mut b = tokio::runtime::Builder::new_current_thread();
     b.enable_time();
     with_runtime(b, fut)
 }
 
-pub fn run_paused<T>(fut: impl Future<Output = T>) -> T {
+pub(crate) fn run_paused<T>(fut: impl Future<Output = T>) -> T {
     let mut b = tokio::runtime::Builder::new_current_thread();
     b.enable_time().start_paused(true);
     with_runtime(b, fut)
@@ -39,7 +40,7 @@ fn dispatch(req: HttpRequest) -> Result<HttpResponse, String> {
     let server = SERVERS.with(|s| {
         s.borrow()
             .iter()
-            .find(|srv| Some(srv.borrow().host.as_str()) == url.host_str())
+            .find(|srv| Some(srv.lock().unwrap().host.as_str()) == url.host_str())
             .cloned()
     });
     let Some(server) = server else {
@@ -52,7 +53,7 @@ fn dispatch(req: HttpRequest) -> Result<HttpResponse, String> {
         body: req.body,
         timeout_ms: req.timeout_ms,
     };
-    let mut state = server.borrow_mut();
+    let mut state = server.lock().unwrap();
     let hit = state
         .mocks
         .iter_mut()
@@ -74,6 +75,7 @@ fn dispatch(req: HttpRequest) -> Result<HttpResponse, String> {
         },
     };
     state.received.push(request);
+    drop(state);
     Ok(resp)
 }
 
@@ -84,41 +86,41 @@ struct State {
 }
 
 #[derive(Clone)]
-pub struct Request {
-    pub method: String,
-    pub url: Url,
-    pub headers: Vec<(String, String)>,
-    pub body: Vec<u8>,
-    pub timeout_ms: Option<u64>,
+pub(crate) struct Request {
+    pub(crate) method: String,
+    pub(crate) url: Url,
+    pub(crate) headers: Vec<(String, String)>,
+    pub(crate) body: Vec<u8>,
+    pub(crate) timeout_ms: Option<u64>,
 }
 
-pub struct MockServer(Rc<RefCell<State>>);
+pub(crate) struct MockServer(Arc<Mutex<State>>);
 
 impl MockServer {
-    pub async fn start() -> Self {
+    pub(crate) fn start() -> Self {
         let state = SERVERS.with(|s| {
             let mut s = s.borrow_mut();
-            let state = Rc::new(RefCell::new(State {
+            let state = Arc::new(Mutex::new(State {
                 host: format!("mock{}.test", s.len()),
                 mocks: Vec::new(),
                 received: Vec::new(),
             }));
-            s.push(state.clone());
+            s.push(Arc::clone(&state));
             state
         });
-        MockServer(state)
+        Self(state)
     }
 
-    pub fn uri(&self) -> String {
-        format!("http://{}", self.0.borrow().host)
+    pub(crate) fn uri(&self) -> String {
+        format!("http://{}", self.0.lock().unwrap().host)
     }
 
-    pub async fn received_requests(&self) -> Option<Vec<Request>> {
-        Some(self.0.borrow().received.clone())
+    pub(crate) fn received_requests(&self) -> Vec<Request> {
+        self.0.lock().unwrap().received.clone()
     }
 }
 
-pub enum Matcher {
+pub(crate) enum Matcher {
     Method(String),
     Path(String),
     Query(String, String),
@@ -128,10 +130,10 @@ pub enum Matcher {
 impl Matcher {
     fn matches(&self, r: &Request) -> bool {
         match self {
-            Matcher::Method(m) => r.method.eq_ignore_ascii_case(m),
-            Matcher::Path(p) => r.url.path() == p,
-            Matcher::Query(k, v) => r.url.query_pairs().any(|(a, b)| a == *k && b == *v),
-            Matcher::Header(k, v) => r
+            Self::Method(m) => r.method.eq_ignore_ascii_case(m),
+            Self::Path(p) => r.url.path() == p,
+            Self::Query(k, v) => r.url.query_pairs().any(|(a, b)| a == *k && b == *v),
+            Self::Header(k, v) => r
                 .headers
                 .iter()
                 .any(|(a, b)| a.eq_ignore_ascii_case(k) && b == v),
@@ -139,81 +141,81 @@ impl Matcher {
     }
 }
 
-pub mod matchers {
+pub(crate) mod matchers {
     use super::Matcher;
 
-    pub fn method(m: &str) -> Matcher {
+    pub(crate) fn method(m: &str) -> Matcher {
         Matcher::Method(m.into())
     }
 
-    pub fn path(p: &str) -> Matcher {
+    pub(crate) fn path(p: &str) -> Matcher {
         Matcher::Path(p.into())
     }
 
-    pub fn query_param(k: &str, v: &str) -> Matcher {
+    pub(crate) fn query_param(k: &str, v: &str) -> Matcher {
         Matcher::Query(k.into(), v.into())
     }
 
-    pub fn header(k: &str, v: &str) -> Matcher {
+    pub(crate) fn header(k: &str, v: &str) -> Matcher {
         Matcher::Header(k.into(), v.into())
     }
 }
 
 #[derive(Clone)]
-pub struct ResponseTemplate {
+pub(crate) struct ResponseTemplate {
     status: u16,
     body: Vec<u8>,
 }
 
 impl ResponseTemplate {
-    pub fn new(status: u16) -> Self {
+    pub(crate) fn new(status: u16) -> Self {
         Self {
             status,
             body: Vec::new(),
         }
     }
 
-    pub fn set_body_json(mut self, json: Value) -> Self {
-        self.body = json.to_string().into_bytes();
+    pub(crate) fn set_body_json(mut self, json: impl Serialize) -> Self {
+        self.body = serde_json::to_vec(&json).unwrap();
         self
     }
 
-    pub fn set_body_string(mut self, s: impl Into<String>) -> Self {
+    pub(crate) fn set_body_string(mut self, s: impl Into<String>) -> Self {
         self.body = s.into().into_bytes();
         self
     }
 }
 
-pub struct Mock {
+pub(crate) struct Mock {
     matchers: Vec<Matcher>,
     response: ResponseTemplate,
     remaining: Option<usize>,
 }
 
 impl Mock {
-    pub fn given(m: Matcher) -> MockBuilder {
+    pub(crate) fn given(m: Matcher) -> MockBuilder {
         MockBuilder(vec![m])
     }
 
-    pub fn up_to_n_times(mut self, n: usize) -> Self {
+    pub(crate) fn up_to_n_times(mut self, n: usize) -> Self {
         self.remaining = Some(n);
         self
     }
 
-    pub async fn mount(self, server: &MockServer) {
-        server.0.borrow_mut().mocks.push(self);
+    pub(crate) fn mount(self, server: &MockServer) {
+        server.0.lock().unwrap().mocks.push(self);
     }
 }
 
-pub struct MockBuilder(Vec<Matcher>);
+pub(crate) struct MockBuilder(Vec<Matcher>);
 
 impl MockBuilder {
-    pub fn and(mut self, m: Matcher) -> Self {
+    pub(crate) fn and(mut self, m: Matcher) -> Self {
         self.0.push(m);
         self
     }
 
-    pub fn respond_with(self, response: ResponseTemplate) -> Mock {
+    pub(crate) fn respond_with(self, response: ResponseTemplate) -> Mock {
         Mock {
             matchers: self.0,
             response,

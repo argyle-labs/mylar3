@@ -1,0 +1,1 @@
+disallowed-types = [{ path = "serde_json::Value", reason = "model the payload as a typed struct" }]

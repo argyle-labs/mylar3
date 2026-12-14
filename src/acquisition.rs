@@ -4,19 +4,14 @@ use url::Url;
 
 use crate::api::ConfigIni;
 use crate::remediate::SettingChange;
-use crate::{ini, secret};
+use crate::secret;
 
-pub fn category_map(media_type: &str) -> Option<&'static str> {
+pub(crate) fn category_map(media_type: &str) -> Option<&'static str> {
     (media_type == "comics").then_some("comics")
 }
 
-pub use plugin_toolkit::acquisition::Protocol;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ClientProvider {
-    Sabnzbd,
-    Nzbget,
-    Blackhole,
+pub(crate) enum ClientProvider {
     Qbittorrent,
     Deluge,
     Transmission,
@@ -26,56 +21,41 @@ pub enum ClientProvider {
 }
 
 impl ClientProvider {
-    pub fn protocol(self) -> Protocol {
+    const fn section(self) -> &'static str {
         match self {
-            ClientProvider::Sabnzbd | ClientProvider::Nzbget | ClientProvider::Blackhole => {
-                Protocol::Usenet
-            }
-            _ => Protocol::Torrent,
+            Self::Qbittorrent => "qBittorrent",
+            Self::Deluge => "Deluge",
+            Self::Transmission => "Transmission",
+            Self::Rtorrent => "Rtorrent",
+            Self::Utorrent => "uTorrent",
+            Self::Watchdir => "Watchdir",
         }
     }
 
-    fn section(self) -> &'static str {
+    const fn selector(self) -> (&'static str, &'static str) {
         match self {
-            ClientProvider::Sabnzbd => "SABnzbd",
-            ClientProvider::Nzbget => "NZBGet",
-            ClientProvider::Blackhole => "Blackhole",
-            ClientProvider::Qbittorrent => "qBittorrent",
-            ClientProvider::Deluge => "Deluge",
-            ClientProvider::Transmission => "Transmission",
-            ClientProvider::Rtorrent => "Rtorrent",
-            ClientProvider::Utorrent => "uTorrent",
-            ClientProvider::Watchdir => "Watchdir",
-        }
-    }
-
-    fn selector(self) -> (&'static str, &'static str) {
-        match self {
-            ClientProvider::Sabnzbd => ("nzb_downloader", "0"),
-            ClientProvider::Nzbget => ("nzb_downloader", "1"),
-            ClientProvider::Blackhole => ("nzb_downloader", "2"),
-            ClientProvider::Watchdir => ("torrent_downloader", "0"),
-            ClientProvider::Utorrent => ("torrent_downloader", "1"),
-            ClientProvider::Rtorrent => ("torrent_downloader", "2"),
-            ClientProvider::Transmission => ("torrent_downloader", "3"),
-            ClientProvider::Deluge => ("torrent_downloader", "4"),
-            ClientProvider::Qbittorrent => ("torrent_downloader", "5"),
+            Self::Watchdir => ("torrent_downloader", "0"),
+            Self::Utorrent => ("torrent_downloader", "1"),
+            Self::Rtorrent => ("torrent_downloader", "2"),
+            Self::Transmission => ("torrent_downloader", "3"),
+            Self::Deluge => ("torrent_downloader", "4"),
+            Self::Qbittorrent => ("torrent_downloader", "5"),
         }
     }
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
-pub struct ConfiguredDownloadClient {
-    pub provider: Option<ClientProvider>,
-    pub name: String,
-    pub url: Option<String>,
-    pub username: Option<String>,
-    pub password: Option<String>,
-    pub api_key: Option<String>,
-    pub category: Option<String>,
-    pub directory: Option<String>,
-    pub client_directory: Option<String>,
-    pub priority: Option<String>,
+pub(crate) struct ConfiguredDownloadClient {
+    pub(crate) provider: Option<ClientProvider>,
+    pub(crate) name: String,
+    pub(crate) url: Option<String>,
+    pub(crate) username: Option<String>,
+    pub(crate) password: Option<String>,
+    pub(crate) api_key: Option<String>,
+    pub(crate) category: Option<String>,
+    pub(crate) directory: Option<String>,
+    pub(crate) client_directory: Option<String>,
+    pub(crate) priority: Option<String>,
 }
 
 impl std::fmt::Debug for ConfiguredDownloadClient {
@@ -115,7 +95,7 @@ const ENCRYPTED: &[&str] = &[
     "rtorrent_password",
 ];
 
-pub fn is_secret(key: &str) -> bool {
+pub(crate) fn is_secret(key: &str) -> bool {
     ENCRYPTED.contains(&key) || scrub::is_sensitive_key(key)
 }
 
@@ -134,20 +114,10 @@ fn shown<'a>(key: &str, value: &'a str) -> &'a str {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-pub struct Setting {
-    pub section: &'static str,
-    pub key: &'static str,
-    pub value: String,
-}
-
-impl Setting {
-    pub fn edit(&self) -> ini::Edit {
-        ini::Edit {
-            section: self.section.to_string(),
-            key: self.key.to_string(),
-            value: self.value.clone(),
-        }
-    }
+pub(crate) struct Setting {
+    pub(crate) section: &'static str,
+    pub(crate) key: &'static str,
+    pub(crate) value: String,
 }
 
 impl std::fmt::Debug for Setting {
@@ -161,9 +131,9 @@ impl std::fmt::Debug for Setting {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Mapping {
-    pub settings: Vec<Setting>,
-    pub ignored: Vec<String>,
+pub(crate) struct Mapping {
+    pub(crate) settings: Vec<Setting>,
+    pub(crate) ignored: Vec<String>,
 }
 
 fn refuse_control(name: &str, v: &str) -> Result<()> {
@@ -180,19 +150,19 @@ fn refuse_unset(name: &str, v: &str) -> Result<()> {
     Ok(())
 }
 
-fn present<'a>(name: &str, v: &'a Option<String>) -> Result<Option<&'a str>> {
-    if let Some(v) = v.as_deref() {
+fn present<'a>(name: &str, v: Option<&'a str>) -> Result<Option<&'a str>> {
+    if let Some(v) = v {
         refuse_control(name, v)?;
     }
-    let Some(v) = v.as_deref().map(str::trim).filter(|v| !v.is_empty()) else {
+    let Some(v) = v.map(str::trim).filter(|v| !v.is_empty()) else {
         return Ok(None);
     };
     refuse_unset(name, v)?;
     Ok(Some(v))
 }
 
-fn present_secret<'a>(name: &str, v: &'a Option<String>) -> Result<Option<&'a str>> {
-    let Some(v) = v.as_deref() else {
+fn present_secret<'a>(name: &str, v: Option<&'a str>) -> Result<Option<&'a str>> {
+    let Some(v) = v else {
         return Ok(None);
     };
     if v.is_empty() {
@@ -204,35 +174,6 @@ fn present_secret<'a>(name: &str, v: &'a Option<String>) -> Result<Option<&'a st
     }
     refuse_unset(name, v)?;
     Ok(Some(v))
-}
-
-const SAB_PRIORITIES: &[&str] = &["Default", "Low", "Normal", "High", "Paused"];
-const NZBGET_PRIORITIES: &[&str] = &[
-    "Default",
-    "Normal",
-    "Low",
-    "High",
-    "Very High",
-    "Force",
-    "Paused",
-];
-
-fn priority(
-    value: Option<&str>,
-    words: &[&'static str],
-    digits: bool,
-) -> Result<Option<&'static str>> {
-    let Some(p) = value else {
-        return Ok(None);
-    };
-    let word = match p.parse::<usize>() {
-        Ok(i) if digits => words.get(i),
-        _ => words.iter().find(|w| w.eq_ignore_ascii_case(p)),
-    };
-    match word {
-        Some(w) => Ok(Some(w)),
-        None => bail!("priority must be one of {}", words.join(", ")),
-    }
 }
 
 fn refuse_userinfo(url: &str) -> Result<()> {
@@ -247,7 +188,9 @@ fn refuse_userinfo(url: &str) -> Result<()> {
 fn raw_path(url: &str) -> &str {
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
     let rest = rest.split(['?', '#']).next().unwrap_or_default();
-    rest.find('/').map_or("", |i| &rest[i..])
+    rest.find('/')
+        .and_then(|i| rest.get(i..))
+        .unwrap_or_default()
 }
 
 fn path_holds_colon(path: &str) -> bool {
@@ -269,52 +212,6 @@ fn http_url(url: &str) -> Result<Url> {
     Ok(u)
 }
 
-fn sab_host(url: &str) -> Result<String> {
-    let full = if url.contains("://") {
-        url.to_string()
-    } else {
-        format!("http://{url}")
-    };
-    let u = http_url(&full)?;
-    if u.query().is_some() || u.fragment().is_some() {
-        bail!("SABnzbd url must not carry a query or fragment");
-    }
-    Ok(u.as_str().trim_end_matches('/').to_string())
-}
-
-fn nzbget_url(url: &str) -> Result<(String, String, Option<String>)> {
-    let u = http_url(url)?;
-    if u.query().is_some() || u.fragment().is_some() {
-        bail!("NZBGet url must not carry a query or fragment");
-    }
-    if path_holds_colon(u.path()) {
-        bail!("NZBGet url path must not hold ':' (user:pass); give username and password");
-    }
-    let host = u.host_str().ok_or_else(|| anyhow!("url has no host"))?;
-    let port = u
-        .port_or_known_default()
-        .ok_or_else(|| anyhow!("url has no port"))?;
-    Ok((
-        format!("{}://{host}", u.scheme()),
-        port.to_string(),
-        nzbget_sub(u.path()),
-    ))
-}
-
-fn nzbget_sub(path: &str) -> Option<String> {
-    let p = path.trim_matches('/');
-    sub_form(match p.rsplit_once('/') {
-        Some((head, "xmlrpc")) => head,
-        None if p == "xmlrpc" => "",
-        _ => p,
-    })
-}
-
-fn sub_form(path: &str) -> Option<String> {
-    let p = path.trim_matches('/');
-    (!p.is_empty()).then(|| format!("/{p}"))
-}
-
 fn transmission_url(url: &str) -> Result<String> {
     let u = http_url(url)?;
     if u.query().is_some() || u.fragment().is_some() {
@@ -323,7 +220,7 @@ fn transmission_url(url: &str) -> Result<String> {
     Ok(if matches!(u.path(), "" | "/") {
         format!("{}/transmission/rpc", url.trim_end_matches('/'))
     } else {
-        url.to_string()
+        url.to_owned()
     })
 }
 
@@ -336,12 +233,12 @@ fn rtorrent_url(url: &str) -> Result<(String, Option<String>)> {
         bail!("rTorrent url must not carry a query or fragment");
     }
     let host = u.host_str().ok_or_else(|| anyhow!("url has no host"))?;
-    let base = match u.port() {
-        Some(port) => format!("{}://{host}:{port}", u.scheme()),
-        None => format!("{}://{host}", u.scheme()),
-    };
+    let base = u.port().map_or_else(
+        || format!("{}://{host}", u.scheme()),
+        |port| format!("{}://{host}:{port}", u.scheme()),
+    );
     let rpc = u.path().trim_start_matches('/');
-    Ok((base, (!rpc.is_empty()).then(|| rpc.to_string())))
+    Ok((base, (!rpc.is_empty()).then(|| rpc.to_owned())))
 }
 
 fn utorrent_host(url: &str) -> Result<String> {
@@ -355,7 +252,7 @@ fn utorrent_host(url: &str) -> Result<String> {
 
 fn deluge_host(url: &str) -> Result<String> {
     let with_scheme = if url.contains("://") {
-        url.to_string()
+        url.to_owned()
     } else {
         format!("http://{url}")
     };
@@ -390,26 +287,27 @@ fn encrypt(key: &str, value: &str) -> Result<String> {
     secret::encode(value).map_err(|e| anyhow!("encrypting {key}: {e}"))
 }
 
-pub fn map(ini: &ConfigIni, client: &ConfiguredDownloadClient) -> Result<Mapping> {
-    use ClientProvider::*;
+pub(crate) fn map(ini: &ConfigIni, client: &ConfiguredDownloadClient) -> Result<Mapping> {
     let provider = client
         .provider
         .ok_or_else(|| anyhow!("download client '{}' has no provider", client.name))?;
-    let url = present("url", &client.url)?;
-    let username = present("username", &client.username)?;
-    let password = present_secret("password", &client.password)?;
-    let api_key = present_secret("api_key", &client.api_key)?;
-    let category_given = present("category", &client.category)?;
-    let directory = present("directory", &client.directory)?;
-    let client_directory = present("client_directory", &client.client_directory)?;
-    let priority_given = present("priority", &client.priority)?;
-    let need_url = || -> Result<&str> {
-        let url = url.ok_or_else(|| anyhow!("{provider:?} needs a url"))?;
-        refuse_userinfo(url)?;
-        Ok(url)
+    let url = present("url", client.url.as_deref())?;
+    let username = present("username", client.username.as_deref())?;
+    let password = present_secret("password", client.password.as_deref())?;
+    let api_key = present_secret("api_key", client.api_key.as_deref())?;
+    let category_given = present("category", client.category.as_deref())?;
+    let directory = present("directory", client.directory.as_deref())?;
+    let client_directory = present("client_directory", client.client_directory.as_deref())?;
+    let priority_given = present("priority", client.priority.as_deref())?;
+    let fields = Fields {
+        provider,
+        url,
+        username,
+        password,
+        category: category_given.or_else(|| category_map("comics")),
+        directory,
+        client_directory,
     };
-    let need_dir = || directory.ok_or_else(|| anyhow!("{provider:?} needs a directory"));
-    let category = category_given.or(category_map("comics"));
     let section = provider.section();
     let mut settings = Vec::new();
     let mut used = vec!["provider", "name"];
@@ -417,117 +315,22 @@ pub fn map(ini: &ConfigIni, client: &ConfiguredDownloadClient) -> Result<Mapping
         settings.push(Setting {
             section,
             key,
-            value: value.unwrap_or(UNSET).to_string(),
+            value: value.unwrap_or(UNSET).to_owned(),
         });
         used.push(field);
     };
-    match provider {
-        Sabnzbd => {
-            put("sab_host", Some(&sab_host(need_url()?)?), "url");
-            let key = api_key.ok_or_else(|| anyhow!("Sabnzbd needs an api_key"))?;
-            put("sab_apikey", Some(key), "api_key");
-            put("sab_username", username, "username");
-            put("sab_password", password, "password");
-            put("sab_category", category, "category");
-            let p = priority(priority_given, SAB_PRIORITIES, true)?;
-            put("sab_priority", Some(p.unwrap_or("Default")), "priority");
-            put("sab_directory", directory, "directory");
-            put(
-                "sab_to_mylar",
-                Some(if directory.is_some() { "True" } else { "False" }),
-                "directory",
-            );
-        }
-        Nzbget => {
-            let (host, port, sub) = nzbget_url(need_url()?)?;
-            put("nzbget_host", Some(&host), "url");
-            put("nzbget_port", Some(&port), "url");
-            put("nzbget_sub", sub.as_deref(), "url");
-            put("nzbget_username", username, "username");
-            put("nzbget_password", password, "password");
-            put("nzbget_category", category, "category");
-            put(
-                "nzbget_priority",
-                priority(priority_given, NZBGET_PRIORITIES, false)?,
-                "priority",
-            );
-            put("nzbget_directory", directory, "directory");
-        }
-        Blackhole => put("blackhole_dir", Some(need_dir()?), "directory"),
-        Qbittorrent => {
-            let url = need_url()?;
-            let u = http_url(url)?;
-            if u.query().is_some() || u.fragment().is_some() {
-                bail!("qBittorrent url must not carry a query or fragment");
-            }
-            put("qbittorrent_host", Some(url), "url");
-            put("qbittorrent_username", username, "username");
-            put("qbittorrent_password", password, "password");
-            put("qbittorrent_label", category, "category");
-            put("qbittorrent_folder", client_directory, "client_directory");
-        }
-        Deluge => {
-            let host = deluge_host(need_url()?)?;
-            if username.is_none() || password.is_none() {
-                bail!("Deluge needs a username and password");
-            }
-            put("deluge_host", Some(&host), "url");
-            put("deluge_username", username, "username");
-            put("deluge_password", password, "password");
-            put("deluge_label", category, "category");
-            put(
-                "deluge_download_directory",
-                Some(client_directory.unwrap_or("")),
-                "client_directory",
-            );
-        }
-        Transmission => {
-            put(
-                "transmission_host",
-                Some(&transmission_url(need_url()?)?),
-                "url",
-            );
-            put("transmission_username", username, "username");
-            put("transmission_password", password, "password");
-            put(
-                "transmission_directory",
-                client_directory,
-                "client_directory",
-            );
-        }
-        Rtorrent => {
-            let (host, rpc) = rtorrent_url(need_url()?)?;
-            put("rtorrent_host", Some(&host), "url");
-            put("rtorrent_rpc_url", rpc.as_deref(), "url");
-            put("rtorrent_username", username, "username");
-            put("rtorrent_password", password, "password");
-            put("rtorrent_label", category, "category");
-            put("rtorrent_directory", client_directory, "client_directory");
-        }
-        Utorrent => {
-            put("utorrent_host", Some(&utorrent_host(need_url()?)?), "url");
-            put("utorrent_username", username, "username");
-            put("utorrent_password", password, "password");
-            put("utorrent_label", category, "category");
-        }
-        Watchdir => {
-            put("local_watchdir", Some(need_dir()?), "directory");
-            put("torrent_local", Some("True"), "directory");
-        }
-    }
+    torrent_settings(&fields, &mut put)?;
     let (selector, value) = provider.selector();
     settings.push(Setting {
         section: "Client",
         key: selector,
-        value: value.to_string(),
+        value: value.to_owned(),
     });
-    if provider.protocol() == Protocol::Torrent {
-        settings.push(Setting {
-            section: "Torrents",
-            key: "enable_torrents",
-            value: "True".to_string(),
-        });
-    }
+    settings.push(Setting {
+        section: "Torrents",
+        key: "enable_torrents",
+        value: "True".to_owned(),
+    });
     if encrypts(ini) {
         for s in &mut settings {
             if ENCRYPTED.contains(&s.key) && s.value != UNSET {
@@ -548,21 +351,116 @@ pub fn map(ini: &ConfigIni, client: &ConfiguredDownloadClient) -> Result<Mapping
     let ignored = supplied
         .into_iter()
         .filter(|(field, given)| *given && !used.contains(field))
-        .map(|(field, _)| field.to_string())
+        .map(|(field, _)| field.to_owned())
         .collect();
     Ok(Mapping { settings, ignored })
 }
 
-#[derive(Clone, PartialEq, Eq)]
-pub struct Change {
-    pub setting: Setting,
-    pub current: Option<String>,
-    pub clears: bool,
+#[derive(Clone, Copy)]
+struct Fields<'a> {
+    provider: ClientProvider,
+    url: Option<&'a str>,
+    username: Option<&'a str>,
+    password: Option<&'a str>,
+    category: Option<&'a str>,
+    directory: Option<&'a str>,
+    client_directory: Option<&'a str>,
 }
 
-impl std::fmt::Debug for Change {
+impl<'a> Fields<'a> {
+    fn url(&self) -> Result<&'a str> {
+        let url = self
+            .url
+            .ok_or_else(|| anyhow!("{:?} needs a url", self.provider))?;
+        refuse_userinfo(url)?;
+        Ok(url)
+    }
+
+    fn directory(&self) -> Result<&'a str> {
+        self.directory
+            .ok_or_else(|| anyhow!("{:?} needs a directory", self.provider))
+    }
+}
+
+fn torrent_settings(
+    f: &Fields<'_>,
+    put: &mut impl FnMut(&'static str, Option<&str>, &'static str),
+) -> Result<()> {
+    match f.provider {
+        ClientProvider::Qbittorrent => {
+            let url = f.url()?;
+            let u = http_url(url)?;
+            if u.query().is_some() || u.fragment().is_some() {
+                bail!("qBittorrent url must not carry a query or fragment");
+            }
+            put("qbittorrent_host", Some(url), "url");
+            put("qbittorrent_username", f.username, "username");
+            put("qbittorrent_password", f.password, "password");
+            put("qbittorrent_label", f.category, "category");
+            put("qbittorrent_folder", f.client_directory, "client_directory");
+        }
+        ClientProvider::Deluge => {
+            let host = deluge_host(f.url()?)?;
+            if f.username.is_none() || f.password.is_none() {
+                bail!("Deluge needs a f.username and password");
+            }
+            put("deluge_host", Some(&host), "url");
+            put("deluge_username", f.username, "username");
+            put("deluge_password", f.password, "password");
+            put("deluge_label", f.category, "category");
+            put(
+                "deluge_download_directory",
+                Some(f.client_directory.unwrap_or("")),
+                "client_directory",
+            );
+        }
+        ClientProvider::Transmission => {
+            put(
+                "transmission_host",
+                Some(&transmission_url(f.url()?)?),
+                "url",
+            );
+            put("transmission_username", f.username, "username");
+            put("transmission_password", f.password, "password");
+            put(
+                "transmission_directory",
+                f.client_directory,
+                "client_directory",
+            );
+        }
+        ClientProvider::Rtorrent => {
+            let (host, rpc) = rtorrent_url(f.url()?)?;
+            put("rtorrent_host", Some(&host), "url");
+            put("rtorrent_rpc_url", rpc.as_deref(), "url");
+            put("rtorrent_username", f.username, "username");
+            put("rtorrent_password", f.password, "password");
+            put("rtorrent_label", f.category, "category");
+            put("rtorrent_directory", f.client_directory, "client_directory");
+        }
+        ClientProvider::Utorrent => {
+            put("utorrent_host", Some(&utorrent_host(f.url()?)?), "url");
+            put("utorrent_username", f.username, "username");
+            put("utorrent_password", f.password, "password");
+            put("utorrent_label", f.category, "category");
+        }
+        ClientProvider::Watchdir => {
+            put("local_watchdir", Some(f.directory()?), "directory");
+            put("torrent_local", Some("True"), "directory");
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct ClientChange {
+    pub(crate) setting: Setting,
+    pub(crate) current: Option<String>,
+    pub(crate) clears: bool,
+}
+
+impl std::fmt::Debug for ClientChange {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Change")
+        f.debug_struct("ClientChange")
             .field("setting", &self.setting)
             .field(
                 "current",
@@ -574,43 +472,35 @@ impl std::fmt::Debug for Change {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClientDiff {
-    pub name: String,
-    pub changes: Vec<Change>,
-    pub ignored: Vec<String>,
+pub(crate) struct ClientDiff {
+    pub(crate) name: String,
+    pub(crate) changes: Vec<ClientChange>,
+    pub(crate) ignored: Vec<String>,
 }
 
-/// [`ClientDiff::report`]'s output, secret values withheld.
 #[orca_struct]
+#[orca(description = "[`ClientDiff::report`]'s output, secret values withheld.")]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClientReport {
-    /// Changes that set a value.
-    pub changes: Vec<SettingChange>,
-    /// Changes that unset a value Mylar reads as set now.
-    pub clears: Vec<SettingChange>,
+pub(crate) struct ClientReport {
+    #[orca(description = "Changes that set a value.")]
+    pub(crate) changes: Vec<SettingChange>,
+    #[orca(description = "Changes that unset a value Mylar reads as set now.")]
+    pub(crate) clears: Vec<SettingChange>,
 }
 
 impl ClientDiff {
-    pub fn in_sync(&self) -> bool {
-        self.changes.is_empty()
-    }
-
-    pub fn edits(&self) -> Vec<ini::Edit> {
-        self.changes.iter().map(|c| c.setting.edit()).collect()
-    }
-
-    pub fn report(&self) -> ClientReport {
-        let (clears, changes): (Vec<&Change>, Vec<&Change>) =
+    pub(crate) fn report(&self) -> ClientReport {
+        let (clears, changes): (Vec<&ClientChange>, Vec<&ClientChange>) =
             self.changes.iter().partition(|c| c.clears);
-        let out = |changes: Vec<&Change>| {
+        let out = |changes: Vec<&ClientChange>| {
             changes
                 .into_iter()
                 .map(|c| {
                     let key = c.setting.key;
                     SettingChange {
-                        key: key.to_string(),
-                        current: c.current.as_deref().map(|v| shown(key, v).to_string()),
-                        target: shown(key, &c.setting.value).to_string(),
+                        key: key.to_owned(),
+                        current: c.current.as_deref().map(|v| shown(key, v).to_owned()),
+                        target: shown(key, &c.setting.value).to_owned(),
                         reason: format!("download client '{}'", self.name),
                     }
                 })
@@ -625,48 +515,20 @@ impl ClientDiff {
 
 fn default(key: &str) -> Option<&'static str> {
     match key {
-        "sab_priority" => Some("Default"),
-        "sab_to_mylar" | "enable_torrents" | "torrent_local" => Some("False"),
-        "nzb_downloader" => Some("3"),
+        "enable_torrents" | "torrent_local" => Some("False"),
         "torrent_downloader" => Some("0"),
         _ => None,
     }
 }
 
-fn sab_host_read(v: &str) -> String {
-    let mut v = if v.starts_with("http://") || v.starts_with("https://") {
-        v.to_string()
-    } else {
-        format!("http://{v}")
-    };
-    if v.ends_with('/') {
-        v.pop();
-    }
-    v
-}
-
-fn sab_priority_read(v: &str) -> String {
-    if v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) {
-        return v.to_string();
-    }
-    let word = match v {
-        "1" => "Low",
-        "2" => "Normal",
-        "3" => "High",
-        "4" => "Paused",
-        _ => "Default",
-    };
-    word.to_string()
-}
-
 fn utorrent_host_read(v: &str) -> String {
     let v = if v.starts_with("http") {
-        v.to_string()
+        v.to_owned()
     } else {
         format!("http://{v}")
     };
     let v = v.strip_suffix('/').unwrap_or(&v);
-    v.strip_suffix("/gui").unwrap_or(v).to_string()
+    v.strip_suffix("/gui").unwrap_or(v).to_owned()
 }
 
 fn canonical(key: &str, v: Option<&str>, encrypted: bool) -> Option<String> {
@@ -675,48 +537,33 @@ fn canonical(key: &str, v: Option<&str>, encrypted: bool) -> Option<String> {
         None => default(key)?,
     };
     let v = if encrypted && ENCRYPTED.contains(&key) {
-        secret::decode(v).unwrap_or_else(|| v.to_string())
+        secret::decode(v).unwrap_or_else(|| v.to_owned())
     } else {
-        v.to_string()
+        v.to_owned()
     };
     match key {
-        "nzbget_sub" => sub_form(&v),
-        "sab_host" => Some(sab_host_read(&v)),
-        "sab_priority" => Some(sab_priority_read(&v)),
         "utorrent_host" => Some(utorrent_host_read(&v)),
-        "nzb_downloader" | "torrent_downloader" => {
-            Some(v.parse::<u8>().map_or(v, |n| n.to_string()))
-        }
-        "sab_to_mylar" | "enable_torrents" | "torrent_local" => {
-            Some(match v.to_ascii_lowercase().as_str() {
-                "1" | "yes" | "true" | "on" => "True".to_string(),
-                "0" | "no" | "false" | "off" => "False".to_string(),
-                _ => v,
-            })
-        }
+        "torrent_downloader" => Some(v.parse::<u8>().map_or(v, |n| n.to_string())),
+        "enable_torrents" | "torrent_local" => Some(match v.to_ascii_lowercase().as_str() {
+            "1" | "yes" | "true" | "on" => "True".to_owned(),
+            "0" | "no" | "false" | "off" => "False".to_owned(),
+            _ => v,
+        }),
         _ => Some(v),
     }
 }
 
-pub fn plan(ini: &ConfigIni, client: &ConfiguredDownloadClient) -> Result<ClientDiff> {
+pub(crate) fn plan(ini: &ConfigIni, client: &ConfiguredDownloadClient) -> Result<ClientDiff> {
     let mapping = map(ini, client)?;
     let encrypted = encrypts(ini);
-    let stored = |key| canonical(key, ini.0.get(key).map(String::as_str), encrypted);
-    let docker_sab = mapping
-        .settings
-        .iter()
-        .any(|s| s.key == "sab_directory" && s.value == UNSET)
-        && stored("sab_to_mylar").as_deref() == Some("True")
-        && stored("sab_directory").as_deref() == Some("/downloads");
     let changes = mapping
         .settings
         .into_iter()
-        .filter(|s| !(docker_sab && matches!(s.key, "sab_directory" | "sab_to_mylar")))
         .filter_map(|setting| {
             let current = ini.0.get(setting.key).cloned();
             let stored = canonical(setting.key, current.as_deref(), encrypted);
             let target = canonical(setting.key, Some(&setting.value), encrypted);
-            (stored != target).then(|| Change {
+            (stored != target).then(|| ClientChange {
                 clears: target.is_none(),
                 setting,
                 current,
@@ -742,12 +589,11 @@ mod tests {
         }
     }
 
-    fn sab(url: &str, key: &str) -> ConfiguredDownloadClient {
+    fn qbit(url: &str, password: &str) -> ConfiguredDownloadClient {
         ConfiguredDownloadClient {
             url: Some(url.into()),
-            api_key: Some(key.into()),
-            directory: Some("/downloads/complete".into()),
-            ..client(ClientProvider::Sabnzbd)
+            password: Some(password.into()),
+            ..client(ClientProvider::Qbittorrent)
         }
     }
 
@@ -792,146 +638,8 @@ mod tests {
     }
 
     #[test]
-    fn sab_maps_every_key_it_owns_with_unset_ones_as_none() {
-        let s = |section, key, value: &str| (section, key, value.to_string());
-        assert_eq!(
-            values(&sab("http://10.0.0.15:8080/", "SABKEY")),
-            vec![
-                s("SABnzbd", "sab_host", "http://10.0.0.15:8080"),
-                s("SABnzbd", "sab_apikey", "SABKEY"),
-                s("SABnzbd", "sab_username", "None"),
-                s("SABnzbd", "sab_password", "None"),
-                s("SABnzbd", "sab_category", "comics"),
-                s("SABnzbd", "sab_priority", "Default"),
-                s("SABnzbd", "sab_directory", "/downloads/complete"),
-                s("SABnzbd", "sab_to_mylar", "True"),
-                s("Client", "nzb_downloader", "0"),
-            ]
-        );
-        let c = ConfiguredDownloadClient {
-            directory: None,
-            ..sab("http://10.0.0.15:8080", "K")
-        };
-        assert_eq!(value(&c, "sab_directory"), "None");
-        assert_eq!(value(&c, "sab_to_mylar"), "False");
-    }
-
-    #[test]
-    fn sab_host_is_stored_as_configure_leaves_it() {
-        let host = |url: &str| value(&sab(url, "K"), "sab_host");
-        assert_eq!(host("10.0.0.15:8080"), "http://10.0.0.15:8080");
-        assert_eq!(host("http://10.0.0.15:8080//"), "http://10.0.0.15:8080");
-        assert_eq!(
-            host("https://s.example/sabnzbd/"),
-            "https://s.example/sabnzbd"
-        );
-        assert_eq!(host("HTTP://S.example:8080"), "http://s.example:8080");
-        for url in ["http://s:8080/?a=1", "http://s:8080#f"] {
-            assert!(err(&sab(url, "K")).contains("query or fragment"), "{url}");
-        }
-        assert!(err(&sab("ftp://s:21", "K")).contains("http"));
-    }
-
-    fn nzbget(url: &str) -> ConfiguredDownloadClient {
-        ConfiguredDownloadClient {
-            url: Some(url.into()),
-            ..client(ClientProvider::Nzbget)
-        }
-    }
-
-    #[test]
-    fn nzbget_splits_the_port_and_maps_the_path_to_its_sub() {
-        let c = ConfiguredDownloadClient {
-            username: Some("nzb".into()),
-            password: Some("PW".into()),
-            ..nzbget("https://nzb.example:6789")
-        };
-        let s = |key, value: &str| ("NZBGet", key, value.to_string());
-        assert_eq!(
-            values(&c),
-            vec![
-                s("nzbget_host", "https://nzb.example"),
-                s("nzbget_port", "6789"),
-                s("nzbget_sub", "None"),
-                s("nzbget_username", "nzb"),
-                s("nzbget_password", "PW"),
-                s("nzbget_category", "comics"),
-                s("nzbget_priority", "None"),
-                s("nzbget_directory", "None"),
-                ("Client", "nzb_downloader", "1".to_string()),
-            ]
-        );
-        assert_eq!(value(&nzbget("http://10.0.0.15"), "nzbget_port"), "80");
-        assert!(err(&nzbget("https://nzb.example:6789/?x=1")).contains("query"));
-        assert!(err(&nzbget("ftp://nzb.example:6789")).contains("http"));
-    }
-
-    #[test]
-    fn nzbget_sub_drops_xmlrpc_and_normalizes_slashes() {
-        let sub = |url: &str| value(&nzbget(url), "nzbget_sub");
-        for path in [
-            "/nzbget",
-            "/nzbget/",
-            "//nzbget//",
-            "/nzbget/xmlrpc",
-            "/nzbget/xmlrpc/",
-        ] {
-            assert_eq!(
-                sub(&format!("http://10.0.0.15:6789{path}")),
-                "/nzbget",
-                "{path}"
-            );
-        }
-        for path in ["", "/", "/xmlrpc", "/xmlrpc/"] {
-            assert_eq!(
-                sub(&format!("http://10.0.0.15:6789{path}")),
-                "None",
-                "{path}"
-            );
-        }
-        assert_eq!(sub("http://10.0.0.15:6789/a/b"), "/a/b");
-        assert_eq!(sub("http://10.0.0.15:6789/myxmlrpc"), "/myxmlrpc");
-        assert_eq!(nzbget_sub("nzbget"), nzbget_sub("/nzbget/"));
-    }
-
-    #[test]
-    fn priorities_are_stored_as_the_words_mylar_maps() {
-        let with = |provider: ClientProvider, p: &str| {
-            let c = ConfiguredDownloadClient {
-                provider: Some(provider),
-                url: Some("http://10.0.0.15:1".into()),
-                priority: Some(p.into()),
-                ..sab("http://unused", "K")
-            };
-            let key = match provider {
-                ClientProvider::Sabnzbd => "sab_priority",
-                _ => "nzbget_priority",
-            };
-            try_map(&c).map(|m| m.settings.into_iter().find(|s| s.key == key).unwrap().value)
-        };
-        assert_eq!(with(ClientProvider::Sabnzbd, "high").unwrap(), "High");
-        for (digit, word) in SAB_PRIORITIES.iter().enumerate() {
-            assert_eq!(
-                with(ClientProvider::Sabnzbd, &digit.to_string()).unwrap(),
-                *word
-            );
-        }
-        assert!(with(ClientProvider::Sabnzbd, "5").is_err());
-        assert!(with(ClientProvider::Sabnzbd, "Force").is_err());
-        assert_eq!(
-            with(ClientProvider::Nzbget, "very high").unwrap(),
-            "Very High"
-        );
-        assert_eq!(with(ClientProvider::Nzbget, "Force").unwrap(), "Force");
-        let e = with(ClientProvider::Nzbget, "2").unwrap_err().to_string();
-        assert!(e.contains("Very High"), "{e}");
-    }
-
-    #[test]
     fn urls_refuse_credentials() {
         for provider in [
-            ClientProvider::Sabnzbd,
-            ClientProvider::Nzbget,
             ClientProvider::Qbittorrent,
             ClientProvider::Deluge,
             ClientProvider::Transmission,
@@ -941,7 +649,7 @@ mod tests {
             for url in ["http://user:PW@h:1", "user:PW@h:1"] {
                 let c = ConfiguredDownloadClient {
                     provider: Some(provider),
-                    ..sab(url, "K")
+                    ..qbit(url, "K")
                 };
                 let e = err(&c);
                 assert!(
@@ -956,8 +664,7 @@ mod tests {
     fn secrets_are_encrypted_when_mylar_encrypts_them() {
         let c = ConfiguredDownloadClient {
             username: Some("me".into()),
-            password: Some("PW".into()),
-            ..sab("http://10.0.0.15:8080", "SABKEY")
+            ..qbit("http://10.0.0.16:8080", "PW")
         };
         let on = map(&ini(&[("encrypt_passwords", "True")]), &c).unwrap();
         let get = |m: &Mapping, key: &str| {
@@ -968,96 +675,64 @@ mod tests {
                 .value
                 .clone()
         };
-        for (key, plain) in [("sab_apikey", "SABKEY"), ("sab_password", "PW")] {
-            let stored = get(&on, key);
-            assert!(stored.starts_with("^~$z$"), "{key}: {stored}");
-            assert_eq!(secret::decode(&stored).as_deref(), Some(plain), "{key}");
-        }
-        assert_eq!(get(&on, "sab_username"), "me");
-        assert_eq!(get(&on, "sab_host"), "http://10.0.0.15:8080");
+        let stored = get(&on, "qbittorrent_password");
+        assert!(stored.starts_with("^~$z$"), "{stored}");
+        assert_eq!(secret::decode(&stored).as_deref(), Some("PW"));
+        assert_eq!(get(&on, "qbittorrent_username"), "me");
+        assert_eq!(get(&on, "qbittorrent_host"), "http://10.0.0.16:8080");
 
-        let n = ConfiguredDownloadClient {
-            password: Some("NPW".into()),
-            ..nzbget("http://10.0.0.15:6789")
+        let unset = ConfiguredDownloadClient {
+            password: None,
+            ..c.clone()
         };
-        let on = map(&ini(&[("encrypt_passwords", "True")]), &n).unwrap();
-        assert_eq!(
-            secret::decode(&get(&on, "nzbget_password")).as_deref(),
-            Some("NPW")
-        );
-
-        let unset = map(
-            &ini(&[("encrypt_passwords", "True")]),
-            &sab("http://h:1", "K"),
-        )
-        .unwrap();
-        assert_eq!(get(&unset, "sab_password"), "None");
+        let unset = map(&ini(&[("encrypt_passwords", "True")]), &unset).unwrap();
+        assert_eq!(get(&unset, "qbittorrent_password"), "None");
         let off = map(&ini(&[("encrypt_passwords", "False")]), &c).unwrap();
-        assert_eq!(get(&off, "sab_apikey"), "SABKEY");
-    }
-
-    #[test]
-    fn edits_carry_raw_values_that_read_back_unchanged() {
-        let s = Setting {
-            section: "SABnzbd",
-            key: "sab_password",
-            value: "100%sure".into(),
-        };
-        assert_eq!(
-            s.edit(),
-            ini::Edit {
-                section: "SABnzbd".into(),
-                key: "sab_password".into(),
-                value: "100%sure".into(),
-            }
-        );
-        let text = ini::rewrite("[SABnzbd]\nsab_password = old\n", &[s.edit()]).unwrap();
-        assert_eq!(
-            ini::get(&text, "SABnzbd", "sab_password").as_deref(),
-            Some("100%sure")
-        );
+        assert_eq!(get(&off, "qbittorrent_password"), "PW");
     }
 
     #[test]
     fn encrypt_passwords_reads_as_getboolean() {
-        let c = sab("http://10.0.0.15:8080", "SABKEY");
-        let apikey = |flag: &str| {
+        let c = qbit("http://10.0.0.16:8080", "PW");
+        let password = |flag: &str| {
             map(&ini(&[("encrypt_passwords", flag)]), &c)
                 .unwrap()
                 .settings
                 .into_iter()
-                .find(|s| s.key == "sab_apikey")
+                .find(|s| s.key == "qbittorrent_password")
                 .unwrap()
                 .value
         };
         for on in ["True", " true ", "1", "ON", "yes"] {
-            assert!(apikey(on).starts_with("^~$z$"), "{on}");
+            assert!(password(on).starts_with("^~$z$"), "{on}");
         }
         for off in ["False", "0", "no", "None", "maybe"] {
-            assert_eq!(apikey(off), "SABKEY", "{off}");
+            assert_eq!(password(off), "PW", "{off}");
         }
     }
 
+    type Set = fn(&mut ConfiguredDownloadClient, Option<String>);
+
+    const FIELDS: [(&str, Set); 7] = [
+        ("url", |c, v| c.url = v),
+        ("username", |c, v| c.username = v),
+        ("password", |c, v| c.password = v),
+        ("api_key", |c, v| c.api_key = v),
+        ("category", |c, v| c.category = v),
+        ("directory", |c, v| c.directory = v),
+        ("priority", |c, v| c.priority = v),
+    ];
+
     #[test]
     fn control_characters_are_refused_without_echoing_the_value() {
-        type Set = fn(&mut ConfiguredDownloadClient, Option<String>);
-        let fields: [(&str, Set); 7] = [
-            ("url", |c, v| c.url = v),
-            ("username", |c, v| c.username = v),
-            ("password", |c, v| c.password = v),
-            ("api_key", |c, v| c.api_key = v),
-            ("category", |c, v| c.category = v),
-            ("directory", |c, v| c.directory = v),
-            ("priority", |c, v| c.priority = v),
-        ];
-        for (name, set) in fields {
+        for (name, set) in FIELDS {
             for bad in [
                 "pa\nSECRETPW",
                 "pa\tSECRETPW",
                 "SECRETPW\n",
                 "pa\u{7f}SECRETPW",
             ] {
-                let mut c = sab("http://10.0.0.15:8080", "K");
+                let mut c = qbit("http://10.0.0.16:8080", "K");
                 set(&mut c, Some(bad.into()));
                 let e = err(&c);
                 assert!(
@@ -1069,44 +744,13 @@ mod tests {
     }
 
     #[test]
-    fn nzbget_url_paths_refuse_credentials() {
-        for url in [
-            "http://10.0.0.15:6789/nzbget:S3CRET/xmlrpc",
-            "http://10.0.0.15:6789/nzbget:S3CRET",
-            "http://10.0.0.15:6789/nzbget%3AS3CRET/xmlrpc",
-            "http://10.0.0.15:6789/nzbget%3aS3CRET/xmlrpc",
-        ] {
-            let e = err(&nzbget(url));
-            assert!(
-                e.contains("user:pass") && !e.contains("S3CRET"),
-                "{url}: {e}"
-            );
-            let dbg = format!("{:?}", nzbget(url));
-            assert!(!dbg.contains("S3CRET"), "{dbg}");
-        }
-        let dbg = format!("{:?}", nzbget("10.0.0.15:6789/a:S3CRET?x=1"));
-        assert!(!dbg.contains("S3CRET"), "{dbg}");
-        let plain = format!("{:?}", nzbget("http://10.0.0.15:6789/nzbget"));
-        assert!(plain.contains("http://10.0.0.15:6789/nzbget"), "{plain}");
-    }
-
-    #[test]
     fn a_literal_none_is_refused_in_any_field() {
-        type Set = fn(&mut ConfiguredDownloadClient, Option<String>);
-        let fields: [(&str, Set); 7] = [
-            ("url", |c, v| c.url = v),
-            ("username", |c, v| c.username = v),
-            ("password", |c, v| c.password = v),
-            ("api_key", |c, v| c.api_key = v),
-            ("category", |c, v| c.category = v),
-            ("directory", |c, v| c.directory = v),
-            ("priority", |c, v| c.priority = v),
-        ];
-        for (name, set) in fields {
-            for provider in [ClientProvider::Sabnzbd, ClientProvider::Blackhole] {
+        for (name, set) in FIELDS {
+            for provider in [ClientProvider::Qbittorrent, ClientProvider::Watchdir] {
                 let mut c = ConfiguredDownloadClient {
                     provider: Some(provider),
-                    ..sab("http://10.0.0.15:8080", "K")
+                    directory: Some("/watch".into()),
+                    ..qbit("http://10.0.0.16:8080", "K")
                 };
                 let none = if name == "password" || name == "api_key" {
                     "None"
@@ -1121,65 +765,63 @@ mod tests {
         let c = ConfiguredDownloadClient {
             username: Some("none".into()),
             category: Some("NONE".into()),
-            ..sab("http://10.0.0.15:8080", "K")
+            ..qbit("http://10.0.0.16:8080", "K")
         };
-        assert_eq!(value(&c, "sab_username"), "none");
-        assert_eq!(value(&c, "sab_category"), "NONE");
+        assert_eq!(value(&c, "qbittorrent_username"), "none");
+        assert_eq!(value(&c, "qbittorrent_label"), "NONE");
     }
 
     #[test]
     fn secrets_are_taken_verbatim_or_refused() {
+        let with_key = |key: &str| ConfiguredDownloadClient {
+            api_key: Some(key.into()),
+            ..qbit("http://10.0.0.16:8080", "K")
+        };
         for (name, c) in [
-            (
-                "password",
-                ConfiguredDownloadClient {
-                    password: Some(" PW".into()),
-                    ..sab("http://10.0.0.15:8080", "K")
-                },
-            ),
-            ("api_key", sab("http://10.0.0.15:8080", "K\t")),
-            (
-                "password",
-                ConfiguredDownloadClient {
-                    password: Some(String::new()),
-                    ..sab("http://10.0.0.15:8080", "K")
-                },
-            ),
-            ("api_key", sab("http://10.0.0.15:8080", "")),
+            ("password", qbit("http://10.0.0.16:8080", " PW")),
+            ("api_key", with_key("K\t")),
+            ("password", qbit("http://10.0.0.16:8080", "")),
+            ("api_key", with_key("")),
         ] {
             let e = err(&c);
             assert!(e.contains(name) && !e.contains("PW"), "{name}: {e}");
         }
         let c = ConfiguredDownloadClient {
-            password: Some("p w".into()),
             username: Some("  me  ".into()),
-            ..sab("http://10.0.0.15:8080", "K")
+            ..qbit("http://10.0.0.16:8080", "p w")
         };
-        assert_eq!(value(&c, "sab_password"), "p w");
-        assert_eq!(value(&c, "sab_username"), "me");
+        assert_eq!(value(&c, "qbittorrent_password"), "p w");
+        assert_eq!(value(&c, "qbittorrent_username"), "me");
     }
 
     #[test]
     fn debug_withholds_secrets_and_shows_the_rest() {
         let c = ConfiguredDownloadClient {
             username: Some("someuser".into()),
-            password: Some("PW123".into()),
-            ..sab("http://10.0.0.15:8080", "KEY123")
+            api_key: Some("KEY123".into()),
+            ..qbit("http://10.0.0.16:8080", "PW123")
         };
         let m = try_map(&c).unwrap();
         for dbg in [format!("{c:?}"), format!("{m:?}")] {
             assert!(!dbg.contains("PW123") && !dbg.contains("KEY123"), "{dbg}");
             assert!(dbg.contains(scrub::REDACTED), "{dbg}");
             assert!(
-                dbg.contains("someuser") && dbg.contains("10.0.0.15:8080"),
+                dbg.contains("someuser") && dbg.contains("10.0.0.16:8080"),
                 "{dbg}"
             );
         }
-        let url = ConfiguredDownloadClient {
-            url: Some("http://user:PW9@h:1".into()),
-            ..c
-        };
-        assert!(!format!("{url:?}").contains("PW9"));
+        for url in [
+            "http://user:PW9@h:1",
+            "http://10.0.0.16:8080/a:PW9",
+            "http://10.0.0.16:8080/a%3aPW9",
+            "10.0.0.16:8080/a:PW9?x=1",
+        ] {
+            let c = ConfiguredDownloadClient {
+                url: Some(url.into()),
+                ..c.clone()
+            };
+            assert!(!format!("{c:?}").contains("PW9"), "{url}");
+        }
 
         for key in ENCRYPTED {
             let s = Setting {
@@ -1195,8 +837,8 @@ mod tests {
             assert!(format!("{unset:?}").contains(UNSET), "{key}");
         }
         let plain = Setting {
-            section: "SABnzbd",
-            key: "sab_host",
+            section: "qBittorrent",
+            key: "qbittorrent_host",
             value: "http://h".into(),
         };
         assert!(format!("{plain:?}").contains("http://h"));
@@ -1206,27 +848,14 @@ mod tests {
     fn reports_supplied_fields_with_no_setting() {
         let c = ConfiguredDownloadClient {
             url: Some("http://unused:1".into()),
-            directory: Some("/blackhole".into()),
+            directory: Some("/watch".into()),
             priority: Some("High".into()),
-            ..client(ClientProvider::Blackhole)
+            ..client(ClientProvider::Watchdir)
         };
-        let m = try_map(&c).unwrap();
         assert_eq!(
-            m.settings,
-            vec![
-                Setting {
-                    section: "Blackhole",
-                    key: "blackhole_dir",
-                    value: "/blackhole".into(),
-                },
-                Setting {
-                    section: "Client",
-                    key: "nzb_downloader",
-                    value: "2".into(),
-                },
-            ]
+            try_map(&c).unwrap().ignored,
+            vec!["url".to_owned(), "priority".to_owned()]
         );
-        assert_eq!(m.ignored, vec!["url".to_string(), "priority".to_string()]);
     }
 
     #[test]
@@ -1236,18 +865,8 @@ mod tests {
             ..Default::default()
         };
         assert!(err(&no_provider).contains("no provider"));
-        let no_key = ConfiguredDownloadClient {
-            url: Some("http://s:8080".into()),
-            ..client(ClientProvider::Sabnzbd)
-        };
-        assert!(err(&no_key).contains("api_key"));
-        let blank_key = ConfiguredDownloadClient {
-            api_key: Some("  ".into()),
-            ..no_key
-        };
-        assert!(err(&blank_key).contains("api_key"));
-        assert!(err(&client(ClientProvider::Nzbget)).contains("url"));
-        assert!(err(&client(ClientProvider::Blackhole)).contains("directory"));
+        assert!(err(&client(ClientProvider::Qbittorrent)).contains("url"));
+        assert!(err(&client(ClientProvider::Watchdir)).contains("directory"));
     }
 
     fn deluge(url: &str) -> ConfiguredDownloadClient {
@@ -1324,7 +943,7 @@ mod tests {
             client_directory: Some("/downloads/torrents".into()),
             ..client(ClientProvider::Qbittorrent)
         };
-        let s = |key, value: &str| ("qBittorrent", key, value.to_string());
+        let s = |key, value: &str| ("qBittorrent", key, value.to_owned());
         assert_eq!(
             values(&c),
             vec![
@@ -1333,8 +952,8 @@ mod tests {
                 s("qbittorrent_password", "PW"),
                 s("qbittorrent_label", "comics"),
                 s("qbittorrent_folder", "/downloads/torrents"),
-                ("Client", "torrent_downloader", "5".to_string()),
-                ("Torrents", "enable_torrents", "True".to_string()),
+                ("Client", "torrent_downloader", "5".to_owned()),
+                ("Torrents", "enable_torrents", "True".to_owned()),
             ]
         );
         for (provider, selected) in [
@@ -1350,9 +969,6 @@ mod tests {
             assert_eq!(value(&c, "torrent_downloader"), selected, "{provider:?}");
             assert_eq!(value(&c, "enable_torrents"), "True", "{provider:?}");
         }
-        assert!(!values(&sab("http://10.0.0.15:8080", "K"))
-            .iter()
-            .any(|(_, k, _)| *k == "enable_torrents"));
     }
 
     #[test]
@@ -1506,17 +1122,7 @@ mod tests {
             ..client(ClientProvider::Qbittorrent)
         };
         assert_eq!(value(&c, "qbittorrent_folder"), "/data/torrents");
-        assert_eq!(try_map(&c).unwrap().ignored, vec!["directory".to_string()]);
-
-        let c = ConfiguredDownloadClient {
-            client_directory: Some("/data/complete".into()),
-            ..sab("http://10.0.0.15:8080", "K")
-        };
-        assert_eq!(value(&c, "sab_directory"), "/downloads/complete");
-        assert_eq!(
-            try_map(&c).unwrap().ignored,
-            vec!["client_directory".to_string()]
-        );
+        assert_eq!(try_map(&c).unwrap().ignored, vec!["directory".to_owned()]);
     }
 
     #[test]
@@ -1530,13 +1136,13 @@ mod tests {
         assert_eq!(
             values(&c),
             vec![
-                ("Watchdir", "local_watchdir", "/watch".to_string()),
-                ("Watchdir", "torrent_local", "True".to_string()),
-                ("Client", "torrent_downloader", "0".to_string()),
-                ("Torrents", "enable_torrents", "True".to_string()),
+                ("Watchdir", "local_watchdir", "/watch".to_owned()),
+                ("Watchdir", "torrent_local", "True".to_owned()),
+                ("Client", "torrent_downloader", "0".to_owned()),
+                ("Torrents", "enable_torrents", "True".to_owned()),
             ]
         );
-        assert_eq!(m.ignored, vec!["url".to_string()]);
+        assert_eq!(m.ignored, vec!["url".to_owned()]);
         assert!(err(&client(ClientProvider::Watchdir)).contains("directory"));
 
         let c = ConfiguredDownloadClient {
@@ -1546,7 +1152,7 @@ mod tests {
         };
         assert_eq!(
             try_map(&c).unwrap().ignored,
-            vec!["category".to_string(), "priority".to_string()]
+            vec!["category".to_owned(), "priority".to_owned()]
         );
     }
 
@@ -1584,111 +1190,86 @@ mod tests {
             .unwrap()
             .changes
             .into_iter()
-            .map(|c| (c.setting.key.to_string(), c.setting.value))
+            .map(|c| (c.setting.key.to_owned(), c.setting.value))
             .collect()
     }
 
-    const SAB_SAVED: &[(&str, &str)] = &[
-        ("sab_host", "http://10.0.0.15:8080"),
-        ("sab_apikey", "SABKEY"),
-        ("sab_username", "None"),
-        ("sab_password", ""),
-        ("sab_category", "comics"),
-        ("sab_priority", "Default"),
-        ("sab_directory", "/downloads/complete"),
-        ("sab_to_mylar", "True"),
-        ("nzb_downloader", "0"),
+    const QBIT_SAVED: &[(&str, &str)] = &[
+        ("qbittorrent_host", "http://10.0.0.16:8080"),
+        ("qbittorrent_username", "None"),
+        ("qbittorrent_password", "PW"),
+        ("qbittorrent_label", "comics"),
+        ("torrent_downloader", "5"),
+        ("enable_torrents", "True"),
     ];
 
     #[test]
     fn a_client_already_stored_plans_nothing() {
-        let diff = plan(&ini(SAB_SAVED), &sab("http://10.0.0.15:8080", "SABKEY")).unwrap();
-        assert!(diff.in_sync(), "{diff:?}");
-        assert!(diff.edits().is_empty());
+        let c = qbit("http://10.0.0.16:8080", "PW");
+        assert!(plan(&ini(QBIT_SAVED), &c).unwrap().changes.is_empty());
 
-        let mut saved = SAB_SAVED.to_vec();
-        saved.retain(|(k, _)| *k != "sab_username");
-        assert!(changed(&saved, &sab("http://10.0.0.15:8080", "SABKEY")).is_empty());
+        let mut saved = QBIT_SAVED.to_vec();
+        saved.retain(|(k, _)| *k != "qbittorrent_username");
+        assert!(changed(&saved, &c).is_empty());
     }
 
     #[test]
     fn forms_mylar_reads_alike_are_not_rewritten() {
-        let c = sab("http://10.0.0.15:8080", "SABKEY");
+        let c = qbit("http://10.0.0.16:8080", "PW");
         let with = |key: &str, v: &str| {
-            let mut saved = SAB_SAVED.to_vec();
+            let mut saved = QBIT_SAVED.to_vec();
             saved.retain(|(k, _)| *k != key);
             saved.push((key, v));
             changed(&saved, &c)
         };
         for (key, saved) in [
-            ("sab_host", "10.0.0.15:8080/"),
-            ("sab_host", "http://10.0.0.15:8080/"),
-            ("sab_priority", "0"),
-            ("sab_to_mylar", "true"),
-            ("sab_to_mylar", "yes"),
-            ("nzb_downloader", "00"),
+            ("enable_torrents", "true"),
+            ("enable_torrents", "yes"),
+            ("torrent_downloader", "05"),
         ] {
             assert!(with(key, saved).is_empty(), "{key}={saved}");
         }
         assert_eq!(
-            with("sab_priority", "3"),
-            vec![("sab_priority".to_string(), "Default".to_string())]
-        );
-        assert_eq!(
-            with("sab_host", "http://10.0.0.16:8080"),
-            vec![("sab_host".to_string(), "http://10.0.0.15:8080".to_string())]
-        );
-
-        let n = nzbget("http://10.0.0.15:6789/nzbget");
-        let base = [
-            ("nzbget_host", "http://10.0.0.15"),
-            ("nzbget_port", "6789"),
-            ("nzbget_category", "comics"),
-            ("nzb_downloader", "1"),
-        ];
-        for saved in ["nzbget", "/nzbget/", "/nzbget"] {
-            let mut s = base.to_vec();
-            s.push(("nzbget_sub", saved));
-            assert!(changed(&s, &n).is_empty(), "{saved}");
-        }
-        let mut s = base.to_vec();
-        s.push(("nzbget_sub", "/nzbget/xmlrpc"));
-        assert_eq!(
-            changed(&s, &n),
-            vec![("nzbget_sub".to_string(), "/nzbget".to_string())]
+            with("qbittorrent_host", "http://10.0.0.17:8080"),
+            vec![(
+                "qbittorrent_host".to_owned(),
+                "http://10.0.0.16:8080".to_owned()
+            )]
         );
     }
 
     #[test]
     fn a_stale_value_is_cleared_to_none() {
-        let n = nzbget("http://10.0.0.15:6789");
-        let diff = plan(&ini(&[("nzbget_sub", "/nzbget")]), &n).unwrap();
-        let sub = diff
+        let q = qbit("http://10.0.0.16:8080", "PW");
+        let diff = plan(&ini(&[("qbittorrent_folder", "/old")]), &q).unwrap();
+        let folder = diff
             .changes
             .iter()
-            .find(|c| c.setting.key == "nzbget_sub")
+            .find(|c| c.setting.key == "qbittorrent_folder")
             .unwrap();
-        assert_eq!(sub.setting.value, "None");
-        assert_eq!(sub.current.as_deref(), Some("/nzbget"));
-        assert_eq!(sub.setting.edit().value, "None");
-        assert!(sub.clears);
+        assert_eq!(folder.setting.value, "None");
+        assert_eq!(folder.current.as_deref(), Some("/old"));
+        assert!(folder.clears);
         let host = diff
             .changes
             .iter()
-            .find(|c| c.setting.key == "nzbget_host")
+            .find(|c| c.setting.key == "qbittorrent_host")
             .unwrap();
         assert!(!host.clears);
         let report = diff.report();
         assert_eq!(
             report.clears.iter().map(|c| &c.key).collect::<Vec<_>>(),
-            ["nzbget_sub"]
+            ["qbittorrent_folder"]
         );
-        assert!(!report.changes.iter().any(|c| c.key == "nzbget_sub"));
-        assert!(report.changes.iter().any(|c| c.key == "nzbget_host"));
+        assert!(!report.changes.iter().any(|c| c.key == "qbittorrent_folder"));
+        assert!(report.changes.iter().any(|c| c.key == "qbittorrent_host"));
         for saved in ["None", "", " "] {
-            let diff = plan(&ini(&[("nzbget_sub", saved)]), &n).unwrap();
+            let diff = plan(&ini(&[("qbittorrent_folder", saved)]), &q).unwrap();
             assert!(
-                !diff.changes.iter().any(|c| c.setting.key == "nzbget_sub"),
+                !diff
+                    .changes
+                    .iter()
+                    .any(|c| c.setting.key == "qbittorrent_folder"),
                 "{saved:?}"
             );
         }
@@ -1698,10 +1279,10 @@ mod tests {
             ..client(ClientProvider::Rtorrent)
         };
         assert!(changed(&[("rtorrent_rpc_url", "RPC2")], &rt)
-            .contains(&("rtorrent_rpc_url".to_string(), "None".to_string())));
+            .contains(&("rtorrent_rpc_url".to_owned(), "None".to_owned())));
         let d = deluge("10.0.0.20:58846");
         assert!(changed(&[("deluge_download_directory", "/old")], &d)
-            .contains(&("deluge_download_directory".to_string(), String::new())));
+            .contains(&("deluge_download_directory".to_owned(), String::new())));
         assert!(!changed(&[("deluge_download_directory", "")], &d)
             .iter()
             .any(|(k, _)| k == "deluge_download_directory"));
@@ -1711,15 +1292,18 @@ mod tests {
     fn encrypted_values_compare_by_plaintext_only_when_mylar_decrypts() {
         let c = ConfiguredDownloadClient {
             username: Some("me".into()),
-            ..sab("http://10.0.0.15:8080", "SABKEY")
+            ..qbit("http://10.0.0.16:8080", "PW")
         };
-        let stored = secret::encode("SABKEY").unwrap();
-        let mut saved = SAB_SAVED.to_vec();
-        saved.retain(|(k, _)| *k != "sab_apikey" && *k != "sab_username");
-        saved.push(("sab_apikey", &stored));
-        saved.push(("sab_username", "me"));
+        let stored = secret::encode("PW").unwrap();
+        let mut saved = QBIT_SAVED.to_vec();
+        saved.retain(|(k, _)| *k != "qbittorrent_password" && *k != "qbittorrent_username");
+        saved.push(("qbittorrent_password", &stored));
+        saved.push(("qbittorrent_username", "me"));
         let off = changed(&saved, &c);
-        assert_eq!(off, vec![("sab_apikey".to_string(), "SABKEY".to_string())]);
+        assert_eq!(
+            off,
+            vec![("qbittorrent_password".to_owned(), "PW".to_owned())]
+        );
         let mut yes = saved.clone();
         yes.push(("encrypt_passwords", "yes"));
         assert!(changed(&yes, &c).is_empty());
@@ -1732,72 +1316,32 @@ mod tests {
 
         let username = secret::encode("me").unwrap();
         let mut encoded_name = saved.clone();
-        encoded_name.retain(|(k, _)| *k != "sab_username");
-        encoded_name.push(("sab_username", &username));
+        encoded_name.retain(|(k, _)| *k != "qbittorrent_username");
+        encoded_name.push(("qbittorrent_username", &username));
         assert_eq!(
             changed(&encoded_name, &c),
-            vec![("sab_username".to_string(), "me".to_string())]
+            vec![("qbittorrent_username".to_owned(), "me".to_owned())]
         );
 
         let other = ConfiguredDownloadClient {
-            api_key: Some("NEWKEY".into()),
+            password: Some("NEWPW".into()),
             ..c
         };
         let diff = changed(&saved, &other);
         assert_eq!(diff.len(), 1, "{diff:?}");
-        assert_eq!(diff[0].0, "sab_apikey");
-        assert_eq!(secret::decode(&diff[0].1).as_deref(), Some("NEWKEY"));
-    }
-
-    #[test]
-    fn sab_priority_words_compare_exactly_and_digits_as_mylar_reads_them() {
-        let with = |saved: &str, p: Option<&str>| {
-            let mut s = SAB_SAVED.to_vec();
-            s.retain(|(k, _)| *k != "sab_priority");
-            s.push(("sab_priority", saved));
-            let c = ConfiguredDownloadClient {
-                priority: p.map(Into::into),
-                ..sab("http://10.0.0.15:8080", "SABKEY")
-            };
-            changed(&s, &c)
-        };
-        assert_eq!(
-            with("high", Some("High")),
-            vec![("sab_priority".to_string(), "High".to_string())]
-        );
-        assert_eq!(
-            with("default", None),
-            vec![("sab_priority".to_string(), "Default".to_string())]
-        );
-        assert!(with("High", Some("high")).is_empty());
-        for saved in ["0", "5", "9", "00", "03", "None", ""] {
-            assert!(with(saved, None).is_empty(), "{saved:?}");
-        }
-        assert!(with("3", Some("High")).is_empty());
+        assert_eq!(diff[0].0, "qbittorrent_password");
+        assert_eq!(secret::decode(&diff[0].1).as_deref(), Some("NEWPW"));
     }
 
     #[test]
     fn a_missing_key_reads_as_its_mylar_default() {
-        let c = ConfiguredDownloadClient {
-            directory: None,
-            ..sab("http://10.0.0.15:8080", "SABKEY")
-        };
-        let mut saved = SAB_SAVED.to_vec();
-        saved.retain(|(k, _)| !matches!(*k, "sab_priority" | "sab_to_mylar" | "sab_directory"));
-        assert!(changed(&saved, &c).is_empty());
-        saved.retain(|(k, _)| *k != "nzb_downloader");
+        let c = qbit("http://10.0.0.16:8080", "PW");
+        let mut saved = QBIT_SAVED.to_vec();
+        saved.retain(|(k, _)| *k != "torrent_downloader");
         assert_eq!(
             changed(&saved, &c),
-            vec![("nzb_downloader".to_string(), "0".to_string())]
+            vec![("torrent_downloader".to_owned(), "5".to_owned())]
         );
-        let unset: Vec<_> = SAB_SAVED
-            .iter()
-            .map(|&(k, v)| match k {
-                "sab_priority" | "sab_to_mylar" | "sab_directory" => (k, "None"),
-                _ => (k, v),
-            })
-            .collect();
-        assert!(changed(&unset, &c).is_empty());
 
         let watch = ConfiguredDownloadClient {
             directory: Some("/watch".into()),
@@ -1806,8 +1350,8 @@ mod tests {
         assert_eq!(
             changed(&[("local_watchdir", "/watch")], &watch),
             vec![
-                ("torrent_local".to_string(), "True".to_string()),
-                ("enable_torrents".to_string(), "True".to_string()),
+                ("torrent_local".to_owned(), "True".to_owned()),
+                ("enable_torrents".to_owned(), "True".to_owned()),
             ]
         );
         let diff = plan(&ini(&[("local_watchdir", "/watch")]), &watch).unwrap();
@@ -1815,35 +1359,6 @@ mod tests {
             .changes
             .iter()
             .all(|c| !c.clears && c.current.is_none()));
-    }
-
-    #[test]
-    fn sab_host_compares_by_mylars_literal_fix_up() {
-        let with = |saved: &str| {
-            let mut s = SAB_SAVED.to_vec();
-            s.retain(|(k, _)| *k != "sab_host");
-            s.push(("sab_host", saved));
-            changed(&s, &sab("http://10.0.0.15:8080", "SABKEY"))
-        };
-        for saved in [
-            "10.0.0.15:8080",
-            "10.0.0.15:8080/",
-            "http://10.0.0.15:8080/",
-        ] {
-            assert!(with(saved).is_empty(), "{saved}");
-        }
-        for saved in [
-            "HTTP://10.0.0.15:8080",
-            "http://10.0.0.15:8080//",
-            "http://10.0.0.15:80800",
-        ] {
-            assert_eq!(with(saved).len(), 1, "{saved}");
-        }
-        let https = sab("https://s.example/sabnzbd/", "SABKEY");
-        let mut s = SAB_SAVED.to_vec();
-        s.retain(|(k, _)| *k != "sab_host");
-        s.push(("sab_host", "https://s.example/sabnzbd/"));
-        assert!(changed(&s, &https).is_empty());
     }
 
     #[test]
@@ -1875,117 +1390,56 @@ mod tests {
         assert_eq!(
             host("http://10.0.0.18:8080/gui/gui", "http://10.0.0.18:8080/gui"),
             vec![(
-                "utorrent_host".to_string(),
-                "http://10.0.0.18:8080/gui".to_string()
+                "utorrent_host".to_owned(),
+                "http://10.0.0.18:8080/gui".to_owned()
             )]
         );
     }
 
     #[test]
-    fn docker_sab_defaults_are_in_sync_when_orca_gives_no_directory() {
-        let c = ConfiguredDownloadClient {
-            directory: None,
-            ..sab("http://10.0.0.15:8080", "SABKEY")
-        };
-        let with = |dir: &str, to_mylar: &str| {
-            let mut s = SAB_SAVED.to_vec();
-            s.retain(|(k, _)| !matches!(*k, "sab_directory" | "sab_to_mylar"));
-            s.push(("sab_directory", dir));
-            s.push(("sab_to_mylar", to_mylar));
-            changed(&s, &c)
-        };
-        assert!(with("/downloads", "True").is_empty());
-        assert!(with("/downloads", "1").is_empty());
-        assert_eq!(with("/downloads", "False").len(), 1);
-        assert_eq!(with("/other", "True").len(), 2);
-        let given = ConfiguredDownloadClient {
-            directory: Some("/complete".into()),
-            ..c
-        };
-        let mut s = SAB_SAVED.to_vec();
-        s.retain(|(k, _)| *k != "sab_directory");
-        s.push(("sab_directory", "/downloads"));
-        assert_eq!(
-            changed(&s, &given),
-            vec![("sab_directory".to_string(), "/complete".to_string())]
-        );
-    }
-
-    #[test]
-    fn a_stored_nzbget_sub_with_credentials_is_withheld() {
-        let n = nzbget("http://10.0.0.15:6789/nzbget");
-        let diff = plan(&ini(&[("nzbget_sub", "/nzbget:OLDPW")]), &n).unwrap();
-        let report = diff.report();
-        let sub = report
-            .changes
-            .iter()
-            .find(|c| c.key == "nzbget_sub")
-            .unwrap();
-        assert_eq!(sub.current.as_deref(), Some(scrub::REDACTED));
-        assert_eq!(sub.target, "/nzbget");
-        assert!(!format!("{diff:?}").contains("OLDPW"));
-    }
-
-    #[test]
     fn report_and_debug_withhold_secrets_and_show_the_rest() {
         let saved = [
-            ("sab_host", "http://10.0.0.16:8080"),
-            ("sab_apikey", "OLDSECRET"),
-            ("sab_password", "OLDPW"),
+            ("qbittorrent_host", "http://10.0.0.17:8080"),
+            ("qbittorrent_password", "OLDPW"),
         ];
-        let diff = plan(&ini(&saved), &sab("http://10.0.0.15:8080", "NEWSECRET")).unwrap();
+        let diff = plan(&ini(&saved), &qbit("http://10.0.0.16:8080", "NEWPW")).unwrap();
         let report = diff.report();
         let json = plugin_toolkit::serde_json::to_string(&report).unwrap();
-        for out in [format!("{diff:?}"), format!("{report:?}"), json.clone()] {
-            for secret in ["OLDSECRET", "NEWSECRET", "OLDPW"] {
+        for out in [format!("{diff:?}"), format!("{report:?}"), json] {
+            for secret in ["OLDPW", "NEWPW"] {
                 assert!(!out.contains(secret), "{secret} in {out}");
             }
             assert!(out.contains(scrub::REDACTED), "{out}");
             assert!(
-                out.contains("10.0.0.16:8080") && out.contains("10.0.0.15:8080"),
+                out.contains("10.0.0.17:8080") && out.contains("10.0.0.16:8080"),
                 "{out}"
             );
         }
         let get = |key: &str| report.changes.iter().find(|c| c.key == key).unwrap();
-        let key = get("sab_apikey");
-        assert_eq!(key.target, scrub::REDACTED);
-        assert_eq!(key.current.as_deref(), Some(scrub::REDACTED));
+        let pw = get("qbittorrent_password");
+        assert_eq!(pw.target, scrub::REDACTED);
+        assert_eq!(pw.current.as_deref(), Some(scrub::REDACTED));
+        assert!(!report
+            .changes
+            .iter()
+            .any(|c| c.key == "qbittorrent_username"));
+        assert_eq!(
+            get("qbittorrent_host").current.as_deref(),
+            Some("http://10.0.0.17:8080")
+        );
+        assert_eq!(pw.reason, "download client 'dl'");
+
+        let cleared = ConfiguredDownloadClient {
+            password: None,
+            ..qbit("http://10.0.0.16:8080", "PW")
+        };
+        let report = plan(&ini(&saved), &cleared).unwrap().report();
         let pw = report
             .clears
             .iter()
-            .find(|c| c.key == "sab_password")
+            .find(|c| c.key == "qbittorrent_password")
             .unwrap();
         assert_eq!(pw.target, "None");
         assert_eq!(pw.current.as_deref(), Some(scrub::REDACTED));
-        assert!(!report.changes.iter().any(|c| c.key == "sab_username"));
-        assert_eq!(
-            get("sab_host").current.as_deref(),
-            Some("http://10.0.0.16:8080")
-        );
-        assert_eq!(key.reason, "download client 'dl'");
-    }
-
-    #[test]
-    fn diff_edits_are_what_a_direct_write_needs() {
-        let c = ConfiguredDownloadClient {
-            password: Some("50%off".into()),
-            ..sab("http://10.0.0.15:8080", "SABKEY")
-        };
-        let diff = plan(&ini(SAB_SAVED), &c).unwrap();
-        assert_eq!(
-            diff.edits(),
-            vec![ini::Edit {
-                section: "SABnzbd".into(),
-                key: "sab_password".into(),
-                value: "50%off".into(),
-            }]
-        );
-        let text = ini::rewrite("[SABnzbd]\nsab_password = \n", &diff.edits()).unwrap();
-        let read = ini::get(&text, "SABnzbd", "sab_password").unwrap();
-        assert_eq!(read, "50%off");
-        let mut saved = SAB_SAVED.to_vec();
-        saved.retain(|(k, _)| *k != "sab_password");
-        saved.push(("sab_password", &read));
-        assert!(plan(&ini(&saved), &c).unwrap().in_sync());
     }
 }

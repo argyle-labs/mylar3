@@ -2,7 +2,7 @@ use plugin_toolkit::prelude::*;
 use plugin_toolkit::scrub;
 use plugin_toolkit::time::Timestamp;
 
-use crate::acquisition::{self, ConfiguredDownloadClient, Protocol};
+use crate::acquisition::{self, ConfiguredDownloadClient};
 use crate::api::{ConfigIni, Mylar, Wanted};
 use crate::definitions::CONFIG_KEYS;
 use crate::{secret, status};
@@ -135,37 +135,43 @@ const MYLAR_SECRETS: &[&str] = &[
 
 const ENCRYPTED_PREFIX: &str = "^~$z$";
 
-pub const DEFAULT_USENET_RETENTION: u32 = 6000;
+pub(crate) const DEFAULT_USENET_RETENTION: u32 = 6000;
 
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SettingChange {
-    /// `config.ini` key.
-    pub key: String,
-    /// `None` when the key is absent from `config.ini`.
-    pub current: Option<String>,
-    pub target: String,
-    pub reason: String,
+pub(crate) struct SettingChange {
+    #[orca(description = "`config.ini` key.")]
+    pub(crate) key: String,
+    #[orca(description = "`None` when the key is absent from `config.ini`.")]
+    pub(crate) current: Option<String>,
+    pub(crate) target: String,
+    pub(crate) reason: String,
 }
 
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigureReport {
-    pub name: String,
-    pub changes: Vec<SettingChange>,
-    /// Drift this tool will not write, with what to set by hand.
-    pub manual: Vec<String>,
-    /// No changes and nothing manual.
-    pub in_sync: bool,
-    /// Mylar accepted the settings form.
-    pub applied: bool,
-    /// A re-read after the write shows every change and nothing else moved.
-    pub verified: bool,
-    pub dry_run: bool,
+    pub(crate) name: String,
+    pub(crate) changes: Vec<SettingChange>,
+    #[orca(description = "Drift this tool will not write, with what to set by hand.")]
+    pub(crate) manual: Vec<String>,
+    #[orca(description = "No changes and nothing manual.")]
+    pub(crate) in_sync: bool,
+    #[serde(flatten)]
+    pub(crate) write: WriteOutcome,
+    pub(crate) dry_run: bool,
 }
 
-/// `floor` is the retention the Wanted list needs, never below `DEFAULT_USENET_RETENTION`.
-pub fn plan(
+#[orca_struct]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct WriteOutcome {
+    #[orca(description = "Mylar accepted the settings form.")]
+    pub(crate) applied: bool,
+    #[orca(description = "A re-read after the write shows every change and nothing else moved.")]
+    pub(crate) verified: bool,
+}
+
+pub(crate) fn plan(
     ini: &ConfigIni,
     usenet_retention: Option<u32>,
     floor: u32,
@@ -173,12 +179,14 @@ pub fn plan(
     let mut changes = Vec::new();
     let mut manual = Vec::new();
     let current = ini.int("usenet_retention");
-    let target = match usenet_retention {
-        Some(t) => (current != Some(i64::from(t))).then_some(t),
-        None => current
-            .is_none_or(|c| c < i64::from(floor))
-            .then_some(floor),
-    };
+    let target = usenet_retention.map_or_else(
+        || {
+            current
+                .is_none_or(|c| c < i64::from(floor))
+                .then_some(floor)
+        },
+        |t| (current != Some(i64::from(t))).then_some(t),
+    );
     if let Some(t) = usenet_retention.filter(|t| *t < floor) {
         manual.push(format!(
             "usenet_retention={t} hides Wanted issues released before its cutoff; {floor} \
@@ -188,7 +196,7 @@ pub fn plan(
     if let Some(target) = target {
         changes.push(SettingChange {
             key: "usenet_retention".into(),
-            current: ini.get("usenet_retention").map(str::to_string),
+            current: ini.get("usenet_retention").map(str::to_owned),
             target: target.to_string(),
             reason: "sent to indexers as newznab maxage; older posts are never returned".into(),
         });
@@ -218,7 +226,7 @@ pub fn plan(
     (changes, manual)
 }
 
-pub fn retention_floor(wanted: &Wanted, now: Timestamp) -> u32 {
+pub(crate) fn retention_floor(wanted: &Wanted, now: Timestamp) -> u32 {
     wanted
         .issues
         .iter()
@@ -232,26 +240,23 @@ pub fn retention_floor(wanted: &Wanted, now: Timestamp) -> u32 {
         })
 }
 
-pub fn plan_toggles(ini: &ConfigIni, toggles: &[(&str, bool)]) -> Vec<SettingChange> {
+pub(crate) fn plan_toggles(ini: &ConfigIni, toggles: &[(&str, bool)]) -> Vec<SettingChange> {
     toggles
         .iter()
         .filter(|(key, on)| ini.flag(key) != Some(*on))
         .map(|(key, on)| SettingChange {
             key: key.to_string(),
-            current: ini.get(key).map(str::to_string),
+            current: ini.get(key).map(str::to_owned),
             target: if *on { "True" } else { "False" }.into(),
             reason: "requested".into(),
         })
         .collect()
 }
 
-pub fn plan_torrent(
+pub(crate) fn plan_torrent(
     ini: &ConfigIni,
     client: &ConfiguredDownloadClient,
 ) -> Result<(Vec<SettingChange>, Vec<SettingChange>)> {
-    if client.provider.map(|p| p.protocol()) != Some(Protocol::Torrent) {
-        bail!("torrent client '{}' is not a torrent provider", client.name);
-    }
     let mut diff = acquisition::plan(ini, client)?;
     if client.username.is_none() && client.password.is_none() {
         diff.changes.retain(|c| {
@@ -278,7 +283,7 @@ pub fn plan_torrent(
                 secret::decode(v).unwrap_or_else(|| v.clone())
             };
             SettingChange {
-                key: c.setting.key.to_string(),
+                key: c.setting.key.to_owned(),
                 current: None,
                 target,
                 reason: String::new(),
@@ -288,7 +293,7 @@ pub fn plan_torrent(
     Ok((shown, posted))
 }
 
-pub fn form(ini: &ConfigIni, changes: &[SettingChange]) -> Result<Vec<(String, String)>> {
+pub(crate) fn form(ini: &ConfigIni, changes: &[SettingChange]) -> Result<Vec<(String, String)>> {
     if ini.flag("minimal_ini") != Some(false) {
         bail!("minimal_ini is not False: config.ini may omit default values, so the settings form cannot be re-posted unchanged");
     }
@@ -321,7 +326,10 @@ pub fn form(ini: &ConfigIni, changes: &[SettingChange]) -> Result<Vec<(String, S
         .collect();
     for key in FORM_CHECKBOXES {
         if !changes.iter().any(|c| c.key == *key) {
-            fields.push((key.to_string(), ini.0[*key].clone()));
+            fields.push((
+                key.to_string(),
+                ini.0.get(*key).cloned().unwrap_or_default(),
+            ));
         }
     }
     for (ini_key, prefix, columns) in PROVIDER_LISTS {
@@ -334,14 +342,18 @@ pub fn form(ini: &ConfigIni, changes: &[SettingChange]) -> Result<Vec<(String, S
         }
         let mut ids = std::collections::BTreeSet::new();
         for row in parts.chunks(7) {
-            let id = row[6];
+            let &[name, _, _, _, _, _, id] = row else {
+                bail!(
+                    "{ini_key} does not split into 7-field provider rows; refusing to re-post it"
+                );
+            };
             if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
                 bail!("{ini_key} has a provider row with a non-numeric id; refusing to re-post it");
             }
             if !ids.insert(id) {
                 bail!("{ini_key} has two provider rows with id {id}; refusing to re-post it");
             }
-            if row[0].is_empty() {
+            if name.is_empty() {
                 bail!("{ini_key} provider {id} has no name; re-posting would rename or delete it");
             }
             for (column, value) in columns.iter().zip(row) {
@@ -384,7 +396,8 @@ fn base64_decode(s: &str) -> Option<Vec<u8>> {
         bits += 6;
         if bits >= 8 {
             bits -= 8;
-            out.push((acc >> bits) as u8);
+            let [low, ..] = (acc >> bits).to_le_bytes();
+            out.push(low);
         }
     }
     Some(out)
@@ -416,8 +429,8 @@ fn diff(before: &ConfigIni, after: &ConfigIni, planned: &[SettingChange]) -> Vec
         .into_iter()
         .map(|k| {
             let show = |v: Option<&String>| match v {
-                None => "unset".to_string(),
-                Some(_) if !shown(k, planned) => scrub::REDACTED.to_string(),
+                None => "unset".to_owned(),
+                Some(_) if !shown(k, planned) => scrub::REDACTED.to_owned(),
                 Some(v) => v.clone(),
             };
             format!("{k}: {} -> {}", show(before.0.get(k)), show(after.0.get(k)))
@@ -425,36 +438,36 @@ fn diff(before: &ConfigIni, after: &ConfigIni, planned: &[SettingChange]) -> Vec
         .collect()
 }
 
-pub async fn configure(
-    name: &str,
-    m: &Mylar,
-    usenet_retention: Option<u32>,
-    torrent: Option<&ConfiguredDownloadClient>,
-    toggles: &[(&str, bool)],
-    execute: bool,
-) -> Result<ConfigureReport> {
-    if usenet_retention == Some(0) {
-        bail!("usenet_retention must be at least 1 day");
-    }
-    let before = m
-        .config()
-        .await
-        .context("read Mylar's settings to plan configure")?;
-    let wanted = m
-        .wanted()
-        .await
-        .context("read Mylar's Wanted list to size usenet_retention")?;
-    let floor = retention_floor(&wanted, Timestamp::now());
-    let (mut changes, mut manual) = plan(&before, usenet_retention, floor);
-    let explicit = toggles
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ConfigureRequest<'a> {
+    pub(crate) usenet_retention: Option<u32>,
+    pub(crate) torrent: Option<&'a ConfiguredDownloadClient>,
+    pub(crate) toggles: &'a [(&'a str, bool)],
+    pub(crate) execute: bool,
+}
+
+struct ConfigurePlan<'a> {
+    changes: Vec<SettingChange>,
+    manual: Vec<String>,
+    posted: Vec<SettingChange>,
+    toggles: Vec<(&'a str, bool)>,
+}
+
+fn plan_request<'a>(
+    before: &ConfigIni,
+    req: &ConfigureRequest<'a>,
+    floor: u32,
+) -> Result<ConfigurePlan<'a>> {
+    let (mut changes, mut manual) = plan(before, req.usenet_retention, floor);
+    let explicit = req
+        .toggles
         .iter()
         .any(|(k, _)| *k == "failed_download_handling");
-    let mut toggles = toggles.to_vec();
+    let mut toggles = req.toggles.to_vec();
     if !explicit {
         toggles.push(("failed_download_handling", true));
     }
-    let toggles = toggles.as_slice();
-    changes.extend(plan_toggles(&before, toggles));
+    changes.extend(plan_toggles(before, &toggles));
     if !explicit {
         for c in changes
             .iter_mut()
@@ -471,23 +484,60 @@ pub async fn configure(
         }
     }
     let mut posted = changes.clone();
-    if let Some(client) = torrent {
-        let (shown, values) = plan_torrent(&before, client)?;
+    if let Some(client) = req.torrent {
+        let (shown, values) = plan_torrent(before, client)?;
         changes.extend(shown);
         posted.extend(values);
     }
+    Ok(ConfigurePlan {
+        changes,
+        manual,
+        posted,
+        toggles,
+    })
+}
+
+pub(crate) async fn configure(
+    name: &str,
+    m: &Mylar,
+    req: ConfigureRequest<'_>,
+) -> Result<ConfigureReport> {
+    let ConfigureRequest {
+        usenet_retention,
+        torrent,
+        execute,
+        ..
+    } = req;
+    if usenet_retention == Some(0) {
+        bail!("usenet_retention must be at least 1 day");
+    }
+    let before = m
+        .config()
+        .await
+        .context("read Mylar's settings to plan configure")?;
+    let wanted = m
+        .wanted()
+        .await
+        .context("read Mylar's Wanted list to size usenet_retention")?;
+    let floor = retention_floor(&wanted, Timestamp::now());
+    let ConfigurePlan {
+        mut changes,
+        manual,
+        posted,
+        toggles,
+    } = plan_request(&before, &req, floor)?;
+    let toggles = toggles.as_slice();
     if !execute {
         for c in changes.iter_mut().filter(|c| c.key.ends_with("_password")) {
             c.target = "will be set".into();
         }
     }
     let mut report = ConfigureReport {
-        name: name.to_string(),
+        name: name.to_owned(),
         in_sync: changes.is_empty() && manual.is_empty(),
         changes,
         manual,
-        applied: false,
-        verified: false,
+        write: WriteOutcome::default(),
         dry_run: !execute,
     };
     if !execute || report.changes.is_empty() {
@@ -517,7 +567,7 @@ pub async fn configure(
             Err(re) => bail!("{e:#}; re-reading settings to see what changed failed: {re:#}"),
         }
     }
-    report.applied = true;
+    report.write.applied = true;
     let after = m
         .config()
         .await
@@ -527,58 +577,70 @@ pub async fn configure(
     if let Some(client) = torrent {
         drift.extend(plan_torrent(&after, client)?.0);
     }
+    verify(&before, &after, &drift, &report.changes)?;
+    report.write.verified = true;
+    Ok(report)
+}
+
+fn verify(
+    before: &ConfigIni,
+    after: &ConfigIni,
+    drift: &[SettingChange],
+    changes: &[SettingChange],
+) -> Result<()> {
     let missed: Vec<&str> = drift
         .iter()
-        .filter_map(|c| report.changes.iter().find(|p| p.key == c.key))
+        .filter_map(|c| changes.iter().find(|p| p.key == c.key))
         .map(|c| c.key.as_str())
         .collect();
-    let side_effects = diff(&before, &after, &report.changes);
-    if !missed.is_empty() || !side_effects.is_empty() {
-        let prior: Vec<String> = changed(&before, &after, &report.changes)
-            .into_iter()
-            .filter(|k| shown(k, &report.changes))
-            .map(|k| format!("{k}={}", before.0.get(k).map_or("unset", String::as_str)))
-            .collect();
-        let mut parts = Vec::new();
-        if !missed.is_empty() {
-            parts.push(format!("[{}] still drift", missed.join(", ")));
-        }
-        if !side_effects.is_empty() {
-            parts.push(format!(
-                "other settings moved: [{}]",
-                side_effects.join(", ")
-            ));
-        }
-        if !prior.is_empty() {
-            parts.push(format!(
-                "prior values to restore by hand: [{}]",
-                prior.join(", ")
-            ));
-        }
-        bail!(
-            "mylar3.configure submitted the settings form, but {}",
-            parts.join("; ")
-        );
+    let side_effects = diff(before, after, changes);
+    if missed.is_empty() && side_effects.is_empty() {
+        return Ok(());
     }
-    report.verified = true;
-    Ok(report)
+    let prior: Vec<String> = changed(before, after, changes)
+        .into_iter()
+        .filter(|k| shown(k, changes))
+        .map(|k| format!("{k}={}", before.0.get(k).map_or("unset", String::as_str)))
+        .collect();
+    let mut parts = Vec::new();
+    if !missed.is_empty() {
+        parts.push(format!("[{}] still drift", missed.join(", ")));
+    }
+    if !side_effects.is_empty() {
+        parts.push(format!(
+            "other settings moved: [{}]",
+            side_effects.join(", ")
+        ));
+    }
+    if !prior.is_empty() {
+        parts.push(format!(
+            "prior values to restore by hand: [{}]",
+            prior.join(", ")
+        ));
+    }
+    bail!(
+        "mylar3.configure submitted the settings form, but {}",
+        parts.join("; ")
+    )
 }
 
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BacklogProcess {
-    pub name: String,
-    /// The requested folder with `.` and repeated or trailing `/` removed.
-    pub folder: String,
-    /// Which Mylar download folder contains `folder`, e.g.
-    pub allowed_by: String,
-    /// Issues stuck at Snatched past the threshold before this call.
-    pub stuck_snatched: usize,
-    pub stuck_hours: u32,
-    /// Mylar accepted the post-processing request.
-    pub queued: bool,
-    pub mylar_reply: Option<String>,
-    pub dry_run: bool,
+    pub(crate) name: String,
+    #[orca(description = "The requested folder with `.` and repeated or trailing `/` removed.")]
+    pub(crate) folder: String,
+    #[orca(
+        description = "Mylar setting and path that contain `folder`, e.g. `sab_directory /downloads/complete`."
+    )]
+    pub(crate) allowed_by: String,
+    #[orca(description = "Issues stuck at Snatched past the threshold before this call.")]
+    pub(crate) stuck_snatched: usize,
+    pub(crate) stuck_hours: u32,
+    #[orca(description = "Mylar accepted the post-processing request.")]
+    pub(crate) queued: bool,
+    pub(crate) mylar_reply: Option<String>,
+    pub(crate) dry_run: bool,
 }
 
 fn components(path: &str) -> Option<Vec<&str>> {
@@ -596,7 +658,7 @@ fn confining_components(root: &str) -> Option<Vec<&str>> {
     components(root).filter(|r| !r.is_empty())
 }
 
-pub fn check_folder(ini: &ConfigIni, folder: &str) -> Result<(String, String)> {
+pub(crate) fn check_folder(ini: &ConfigIni, folder: &str) -> Result<(String, String)> {
     let parts = components(folder).ok_or_else(|| {
         anyhow!("folder must be an absolute path without `..`, as Mylar's container sees it")
     })?;
@@ -632,7 +694,7 @@ pub fn check_folder(ini: &ConfigIni, folder: &str) -> Result<(String, String)> {
     )
 }
 
-pub async fn process_backlog(
+pub(crate) async fn process_backlog(
     name: &str,
     m: &Mylar,
     folder: &str,
@@ -652,7 +714,7 @@ pub async fn process_backlog(
         None
     };
     Ok(BacklogProcess {
-        name: name.to_string(),
+        name: name.to_owned(),
         folder,
         allowed_by,
         stuck_snatched: stuck,
@@ -668,9 +730,9 @@ mod tests {
     use super::*;
     use crate::mock::matchers::{method, path, query_param};
     use crate::mock::{Mock, MockServer, ResponseTemplate};
-    use plugin_toolkit::serde_json::{json, Value};
+    use plugin_toolkit::serde_json::json;
 
-    const UPSTREAM_V0110: &str = r#"['enable_https', 'launch_browser', 'backup_on_start', 'keep_html_cache', 'syno_fix', 'auto_update', 'annuals_on', 'api_enabled', 'nzb_startup_search',
+    const UPSTREAM_V0110: &str = r"['enable_https', 'launch_browser', 'backup_on_start', 'keep_html_cache', 'syno_fix', 'auto_update', 'annuals_on', 'api_enabled', 'nzb_startup_search',
 'enforce_perms', 'sab_to_mylar', 'torrent_local', 'torrent_seedbox', 'rtorrent_ssl', 'rtorrent_verify', 'rtorrent_startonload', 'qbittorrent_ignore_ssl',
 'enable_torrents', 'enable_rss', 'experimental', 'enable_torrent_search', 'enable_32p', 'enable_torznab',
 'newznab', 'use_minsize', 'use_maxsize', 'ddump', 'failed_download_handling', 'sab_client_post_processing', 'nzbget_client_post_processing',
@@ -681,12 +743,12 @@ mod tests {
 'prowl_enabled', 'prowl_onsnatch', 'pushover_enabled', 'pushover_onsnatch', 'pushover_image', 'mattermost_enabled', 'mattermost_onsnatch', 'boxcar_enabled',
 'boxcar_onsnatch', 'pushbullet_enabled', 'pushbullet_onsnatch', 'telegram_enabled', 'telegram_onsnatch', 'telegram_image', 'discord_enabled', 'discord_onsnatch', 'slack_enabled', 'slack_onsnatch',
 'email_enabled', 'email_enc', 'email_ongrab', 'email_onpost', 'gotify_enabled', 'gotify_server_url', 'gotify_token', 'gotify_onsnatch', 'opds_enable', 'opds_authentication', 'opds_metainfo', 'opds_pagesize', 'enable_ddl',
-'enable_getcomics', 'enable_airdcpp', 'jd2_enable', 'enable_external_server', 'ddl_prefer_upscaled', 'deluge_pause']"#;
+'enable_getcomics', 'enable_airdcpp', 'jd2_enable', 'enable_external_server', 'ddl_prefer_upscaled', 'deluge_pause']";
 
     fn table(overrides: &[(&str, &str)]) -> Vec<(String, String)> {
         let mut rows: Vec<(String, String)> = FORM_CHECKBOXES
             .iter()
-            .map(|k| (k.to_string(), "False".to_string()))
+            .map(|k| (k.to_string(), "False".to_owned()))
             .collect();
         for (k, v) in [
             ("minimal_ini", "False"),
@@ -721,8 +783,8 @@ mod tests {
 
     fn set(rows: &mut Vec<(String, String)>, k: &str, v: &str) {
         match rows.iter_mut().find(|(key, _)| key == k) {
-            Some(row) => row.1 = v.to_string(),
-            None => rows.push((k.to_string(), v.to_string())),
+            Some(row) => row.1 = v.to_owned(),
+            None => rows.push((k.to_owned(), v.to_owned())),
         }
     }
 
@@ -734,27 +796,26 @@ mod tests {
         ConfigIni(rows.iter().cloned().collect())
     }
 
-    fn json_rows(rows: &[(String, String)]) -> Value {
+    fn json_rows(rows: &[(String, String)]) -> impl Serialize {
         json!({ "aaData": rows.iter().map(|(k, v)| json!([k, v])).collect::<Vec<_>>() })
     }
 
-    async fn server(reads: &[Vec<(String, String)>], update: ResponseTemplate) -> MockServer {
-        let server = MockServer::start().await;
+    fn server(reads: &[Vec<(String, String)>], update: ResponseTemplate) -> MockServer {
+        let server = MockServer::start();
         for (i, rows) in reads.iter().enumerate() {
             let mock = Mock::given(method("GET"))
                 .and(path("/getConfig"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(json_rows(rows)));
             if i + 1 < reads.len() {
-                mock.up_to_n_times(1).mount(&server).await;
+                mock.up_to_n_times(1).mount(&server);
             } else {
-                mock.mount(&server).await;
+                mock.mount(&server);
             }
         }
         Mock::given(method("POST"))
             .and(path("/configUpdate"))
             .respond_with(update)
-            .mount(&server)
-            .await;
+            .mount(&server);
         Mock::given(method("GET"))
             .and(path("/api"))
             .and(query_param("cmd", "getHistory"))
@@ -762,22 +823,19 @@ mod tests {
                 "success": true,
                 "data": [{"IssueID": "1", "DateAdded": "2020-01-01 00:00:00", "Status": "Snatched"}]
             })))
-            .mount(&server)
-            .await;
+            .mount(&server);
         Mock::given(method("GET"))
             .and(path("/api"))
             .and(query_param("cmd", "getWanted"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"issues": []})))
-            .mount(&server)
-            .await;
+            .mount(&server);
         Mock::given(method("GET"))
             .and(path("/api"))
             .and(query_param("cmd", "forceProcess"))
             .respond_with(ResponseTemplate::new(200).set_body_string(
                 "Successfully submitted request for post-processing for Manual Run",
             ))
-            .mount(&server)
-            .await;
+            .mount(&server);
         server
     }
 
@@ -789,11 +847,9 @@ mod tests {
         Mylar::new(&server.uri(), "KEY", None)
     }
 
-    async fn writes(server: &MockServer) -> usize {
+    fn writes(server: &MockServer) -> usize {
         server
             .received_requests()
-            .await
-            .unwrap()
             .into_iter()
             .filter(|r| {
                 r.url.path() == "/configUpdate"
@@ -804,11 +860,9 @@ mod tests {
             .count()
     }
 
-    async fn posted_form(server: &MockServer) -> Vec<(String, String)> {
+    fn posted_form(server: &MockServer) -> Vec<(String, String)> {
         let req = server
             .received_requests()
-            .await
-            .unwrap()
             .into_iter()
             .find(|r| r.url.path() == "/configUpdate")
             .expect("configUpdate posted");
@@ -845,17 +899,26 @@ mod tests {
     #[test]
     fn dry_run_plans_retention_and_writes_nothing() {
         crate::mock::run(async {
-            let server = server(&[table(&[])], ok()).await;
-            let r = configure("m", &mylar(&server), None, None, &[], false)
-                .await
-                .unwrap();
-            assert!(r.dry_run && !r.applied && !r.in_sync);
+            let server = server(&[table(&[])], ok());
+            let r = configure(
+                "m",
+                &mylar(&server),
+                ConfigureRequest {
+                    usenet_retention: None,
+                    torrent: None,
+                    toggles: &[],
+                    execute: false,
+                },
+            )
+            .await
+            .unwrap();
+            assert!(r.dry_run && !r.write.applied && !r.in_sync);
             assert_eq!(r.changes.len(), 1);
             assert_eq!(r.changes[0].key, "usenet_retention");
             assert_eq!(r.changes[0].current.as_deref(), Some("3500"));
             assert_eq!(r.changes[0].target, "6000");
-            assert_eq!(writes(&server).await, 0);
-        })
+            assert_eq!(writes(&server), 0);
+        });
     }
 
     #[test]
@@ -867,13 +930,22 @@ mod tests {
                 ("jd2_enable", "True"),
                 ("usenet_retention", "6000"),
             ]);
-            let server = server(&[before.clone(), before.clone(), after], ok()).await;
-            let r = configure("m", &mylar(&server), None, None, &[], true)
-                .await
-                .unwrap();
-            assert!(r.applied && r.verified && !r.dry_run, "{r:?}");
+            let server = server(&[before.clone(), before.clone(), after], ok());
+            let r = configure(
+                "m",
+                &mylar(&server),
+                ConfigureRequest {
+                    usenet_retention: None,
+                    torrent: None,
+                    toggles: &[],
+                    execute: true,
+                },
+            )
+            .await
+            .unwrap();
+            assert!(r.write.applied && r.write.verified && !r.dry_run, "{r:?}");
 
-            let form = posted_form(&server).await;
+            let form = posted_form(&server);
             let get = |k: &str| form.iter().find(|(f, _)| f == k).map(|(_, v)| v.as_str());
             assert_eq!(get("usenet_retention"), Some("6000"));
             let current = ini(&before);
@@ -893,19 +965,28 @@ mod tests {
             assert_eq!(get("torznab_enabled6"), Some("1"));
             assert_eq!(get("sab_host"), None);
             assert_eq!(get("comicvine_api"), None);
-        })
+        });
     }
 
     #[test]
     fn execute_in_sync_writes_nothing() {
         crate::mock::run(async {
-            let server = server(&[table(&[("usenet_retention", "6000")])], ok()).await;
-            let r = configure("m", &mylar(&server), None, None, &[], true)
-                .await
-                .unwrap();
-            assert!(r.in_sync && !r.dry_run && !r.applied);
-            assert_eq!(writes(&server).await, 0);
-        })
+            let server = server(&[table(&[("usenet_retention", "6000")])], ok());
+            let r = configure(
+                "m",
+                &mylar(&server),
+                ConfigureRequest {
+                    usenet_retention: None,
+                    torrent: None,
+                    toggles: &[],
+                    execute: true,
+                },
+            )
+            .await
+            .unwrap();
+            assert!(r.in_sync && !r.dry_run && !r.write.applied);
+            assert_eq!(writes(&server), 0);
+        });
     }
 
     #[test]
@@ -918,11 +999,20 @@ mod tests {
                 ("sab_apikey", "LEAKED"),
                 ("gotify_token", "GLEAK"),
             ]);
-            let server = server(&[before.clone(), before, after], ok()).await;
-            let err = configure("m", &mylar(&server), None, None, &[], true)
-                .await
-                .unwrap_err()
-                .to_string();
+            let server = server(&[before.clone(), before, after], ok());
+            let err = configure(
+                "m",
+                &mylar(&server),
+                ConfigureRequest {
+                    usenet_retention: None,
+                    torrent: None,
+                    toggles: &[],
+                    execute: true,
+                },
+            )
+            .await
+            .unwrap_err()
+            .to_string();
             assert!(err.contains("api_enabled: True -> False"), "{err}");
             assert!(err.contains("api_enabled=True"), "{err}");
             assert!(err.contains("sab_apikey: *** -> ***"), "{err}");
@@ -930,23 +1020,32 @@ mod tests {
             for secret in ["SABKEY", "LEAKED", "GTOKEN", "GLEAK"] {
                 assert!(!err.contains(secret), "{secret} in {err}");
             }
-        })
+        });
     }
 
     #[test]
     fn execute_errors_when_the_change_does_not_land() {
         crate::mock::run(async {
-            let server = server(&[table(&[])], ok()).await;
-            let err = configure("m", &mylar(&server), None, None, &[], true)
-                .await
-                .unwrap_err()
-                .to_string();
+            let server = server(&[table(&[])], ok());
+            let err = configure(
+                "m",
+                &mylar(&server),
+                ConfigureRequest {
+                    usenet_retention: None,
+                    torrent: None,
+                    toggles: &[],
+                    execute: true,
+                },
+            )
+            .await
+            .unwrap_err()
+            .to_string();
             assert!(err.contains("[usenet_retention] still drift"), "{err}");
             assert!(
                 !err.contains("[]") && !err.contains("other settings"),
                 "{err}"
             );
-        })
+        });
     }
 
     #[test]
@@ -954,15 +1053,24 @@ mod tests {
         crate::mock::run(async {
             let before = table(&[]);
             let moved = table(&[("post_processing", "False")]);
-            let server = server(&[before, moved], ok()).await;
-            let err = configure("m", &mylar(&server), None, None, &[], true)
-                .await
-                .unwrap_err()
-                .to_string();
+            let server = server(&[before, moved], ok());
+            let err = configure(
+                "m",
+                &mylar(&server),
+                ConfigureRequest {
+                    usenet_retention: None,
+                    torrent: None,
+                    toggles: &[],
+                    execute: true,
+                },
+            )
+            .await
+            .unwrap_err()
+            .to_string();
             assert!(err.contains("changed since the plan"), "{err}");
             assert!(err.contains("post_processing: True -> False"), "{err}");
-            assert_eq!(writes(&server).await, 0);
-        })
+            assert_eq!(writes(&server), 0);
+        });
     }
 
     #[test]
@@ -973,15 +1081,23 @@ mod tests {
             let server = server(
                 &[before.clone(), before, after],
                 ResponseTemplate::new(200).set_body_string("<html>Traceback</html>"),
+            );
+            let err = configure(
+                "m",
+                &mylar(&server),
+                ConfigureRequest {
+                    usenet_retention: None,
+                    torrent: None,
+                    toggles: &[],
+                    execute: true,
+                },
             )
-            .await;
-            let err = configure("m", &mylar(&server), None, None, &[], true)
-                .await
-                .unwrap_err()
-                .to_string();
+            .await
+            .unwrap_err()
+            .to_string();
             assert!(err.contains("unexpected reply"), "{err}");
             assert!(err.contains("enable_rss: False -> True"), "{err}");
-        })
+        });
     }
 
     fn qbit() -> ConfiguredDownloadClient {
@@ -1017,11 +1133,20 @@ mod tests {
             }
             let stored = secret::encode("QBPASS").unwrap();
             set(&mut after, "qbittorrent_password", &stored);
-            let server = server(&[before.clone(), before, after], ok()).await;
-            let r = configure("m", &mylar(&server), None, Some(&qbit()), &[], true)
-                .await
-                .unwrap();
-            assert!(r.applied && r.verified, "{r:?}");
+            let server = server(&[before.clone(), before, after], ok());
+            let r = configure(
+                "m",
+                &mylar(&server),
+                ConfigureRequest {
+                    usenet_retention: None,
+                    torrent: Some(&qbit()),
+                    toggles: &[],
+                    execute: true,
+                },
+            )
+            .await
+            .unwrap();
+            assert!(r.write.applied && r.write.verified, "{r:?}");
             let keys: Vec<&str> = r.changes.iter().map(|c| c.key.as_str()).collect();
             for k in [
                 "torrent_downloader",
@@ -1033,7 +1158,7 @@ mod tests {
                 assert!(keys.contains(&k), "{k} in {keys:?}");
             }
             assert!(!format!("{r:?}").contains("QBPASS"));
-            let posted = posted_form(&server).await;
+            let posted = posted_form(&server);
             let get = |k: &str| {
                 posted
                     .iter()
@@ -1043,19 +1168,28 @@ mod tests {
             assert_eq!(get("qbittorrent_password"), Some("QBPASS"));
             assert_eq!(get("torrent_downloader"), Some("5"));
             assert_eq!(get("enable_torrents"), Some("True"));
-        })
+        });
     }
 
     #[test]
     fn torrent_client_dry_run_writes_nothing() {
         crate::mock::run(async {
-            let server = server(&[table(&[("usenet_retention", "6000")])], ok()).await;
-            let r = configure("m", &mylar(&server), None, Some(&qbit()), &[], false)
-                .await
-                .unwrap();
-            assert!(r.dry_run && !r.in_sync && !r.applied);
-            assert_eq!(writes(&server).await, 0);
-        })
+            let server = server(&[table(&[("usenet_retention", "6000")])], ok());
+            let r = configure(
+                "m",
+                &mylar(&server),
+                ConfigureRequest {
+                    usenet_retention: None,
+                    torrent: Some(&qbit()),
+                    toggles: &[],
+                    execute: false,
+                },
+            )
+            .await
+            .unwrap();
+            assert!(r.dry_run && !r.in_sync && !r.write.applied);
+            assert_eq!(writes(&server), 0);
+        });
     }
 
     #[test]
@@ -1063,17 +1197,26 @@ mod tests {
         crate::mock::run(async {
             let mut rows = landed(&torrent_base(), &qbit());
             set(&mut rows, "qbittorrent_password", "STORED");
-            let server = server(&[rows], ok()).await;
+            let server = server(&[rows], ok());
             let mut client = qbit();
             client.password = Some("dry-run-placeholder".into());
-            let r = configure("m", &mylar(&server), None, Some(&client), &[], false)
-                .await
-                .unwrap();
+            let r = configure(
+                "m",
+                &mylar(&server),
+                ConfigureRequest {
+                    usenet_retention: None,
+                    torrent: Some(&client),
+                    toggles: &[],
+                    execute: false,
+                },
+            )
+            .await
+            .unwrap();
             let keys: Vec<&str> = r.changes.iter().map(|c| c.key.as_str()).collect();
             assert_eq!(keys, ["qbittorrent_password"], "{r:?}");
             assert_eq!(r.changes[0].target, "will be set");
             assert!(!r.in_sync && r.dry_run);
-        })
+        });
     }
 
     fn landed(
@@ -1096,10 +1239,20 @@ mod tests {
         after: Vec<(String, String)>,
         client: &ConfiguredDownloadClient,
     ) -> (Result<ConfigureReport>, Vec<(String, String)>) {
-        let server = server(&[before.clone(), before, after], ok()).await;
-        let r = configure("m", &mylar(&server), None, Some(client), &[], true).await;
-        let form = if writes(&server).await > 0 {
-            posted_form(&server).await
+        let server = server(&[before.clone(), before, after], ok());
+        let r = configure(
+            "m",
+            &mylar(&server),
+            ConfigureRequest {
+                usenet_retention: None,
+                torrent: Some(client),
+                toggles: &[],
+                execute: true,
+            },
+        )
+        .await;
+        let form = if writes(&server) > 0 {
+            posted_form(&server)
         } else {
             Vec::new()
         };
@@ -1120,9 +1273,9 @@ mod tests {
             assert_eq!(ini(&after).get("qbittorrent_password"), Some("QBPASS"));
             let (r, form) = execute_torrent(before, after, &qbit()).await;
             let r = r.unwrap();
-            assert!(r.applied && r.verified, "{r:?}");
+            assert!(r.write.applied && r.write.verified, "{r:?}");
             assert_eq!(field(&form, "qbittorrent_password"), Some("QBPASS"));
-        })
+        });
     }
 
     #[test]
@@ -1141,7 +1294,7 @@ mod tests {
                 "{err}"
             );
             assert!(!err.contains("QBPASS") && !err.contains("OTHER"), "{err}");
-        })
+        });
     }
 
     #[test]
@@ -1156,7 +1309,7 @@ mod tests {
                 .unwrap_err()
                 .to_string();
             assert!(err.contains("[torrent_downloader] still drift"), "{err}");
-        })
+        });
     }
 
     #[test]
@@ -1165,16 +1318,25 @@ mod tests {
             let before = table(&[("torrent_downloader", "4")]);
             let mut after = landed(&before, &qbit());
             set(&mut after, "usenet_retention", "6000");
-            let server = server(&[before.clone(), before, after], ok()).await;
-            let r = configure("m", &mylar(&server), None, Some(&qbit()), &[], true)
-                .await
-                .unwrap();
-            assert!(r.applied && r.verified, "{r:?}");
-            let form = posted_form(&server).await;
+            let server = server(&[before.clone(), before, after], ok());
+            let r = configure(
+                "m",
+                &mylar(&server),
+                ConfigureRequest {
+                    usenet_retention: None,
+                    torrent: Some(&qbit()),
+                    toggles: &[],
+                    execute: true,
+                },
+            )
+            .await
+            .unwrap();
+            assert!(r.write.applied && r.write.verified, "{r:?}");
+            let form = posted_form(&server);
             assert_eq!(field(&form, "usenet_retention"), Some("6000"));
             assert_eq!(field(&form, "torrent_downloader"), Some("5"));
-            assert_eq!(writes(&server).await, 1);
-        })
+            assert_eq!(writes(&server), 1);
+        });
     }
 
     #[test]
@@ -1185,21 +1347,30 @@ mod tests {
             let after = landed(&before, &qbit());
             let (r, form) = execute_torrent(before, after, &qbit()).await;
             let r = r.unwrap();
-            assert!(r.applied && r.verified, "{r:?}");
+            assert!(r.write.applied && r.write.verified, "{r:?}");
             assert_eq!(field(&form, "qbittorrent_folder"), Some(""));
-        })
+        });
     }
 
     #[test]
     fn dry_run_report_withholds_the_password() {
         crate::mock::run(async {
-            let server = server(&[torrent_base()], ok()).await;
-            let r = configure("m", &mylar(&server), None, Some(&qbit()), &[], false)
-                .await
-                .unwrap();
+            let server = server(&[torrent_base()], ok());
+            let r = configure(
+                "m",
+                &mylar(&server),
+                ConfigureRequest {
+                    usenet_retention: None,
+                    torrent: Some(&qbit()),
+                    toggles: &[],
+                    execute: false,
+                },
+            )
+            .await
+            .unwrap();
             assert!(r.changes.iter().any(|c| c.key == "qbittorrent_password"));
             assert!(!format!("{r:?}").contains("QBPASS"));
-        })
+        });
     }
 
     #[test]
@@ -1224,7 +1395,7 @@ mod tests {
                 let after = landed(&before, &client);
                 let (r, form) = execute_torrent(before, after, &client).await;
                 let r = r.unwrap();
-                assert!(r.applied && r.verified, "{provider:?}: {r:?}");
+                assert!(r.write.applied && r.write.verified, "{provider:?}: {r:?}");
                 assert_eq!(
                     field(&form, "torrent_downloader"),
                     Some(selector),
@@ -1234,7 +1405,7 @@ mod tests {
                 assert_eq!(field(&form, &format!("{prefix}username")), Some("admin"));
                 assert!(!format!("{r:?}").contains("PASS\""), "{provider:?}: {r:?}");
             }
-        })
+        });
     }
 
     #[test]
@@ -1251,23 +1422,14 @@ mod tests {
             let after = landed(&before, &client);
             let (r, form) = execute_torrent(before, after, &client).await;
             let r = r.unwrap();
-            assert!(r.applied && r.verified, "{r:?}");
+            assert!(r.write.applied && r.write.verified, "{r:?}");
             assert!(r
                 .changes
                 .iter()
                 .all(|c| !c.key.ends_with("_username") && !c.key.ends_with("_password")));
             assert_eq!(field(&form, "qbittorrent_username"), None);
             assert_eq!(field(&form, "qbittorrent_password"), None);
-        })
-    }
-
-    #[test]
-    fn plan_torrent_refuses_a_usenet_client() {
-        let client = ConfiguredDownloadClient {
-            provider: Some(acquisition::ClientProvider::Sabnzbd),
-            ..qbit()
-        };
-        assert!(plan_torrent(&ini(&table(&[])), &client).is_err());
+        });
     }
 
     #[test]
@@ -1335,10 +1497,19 @@ mod tests {
                 ("usenet_retention", "6000"),
                 ("failed_download_handling", "False"),
             ]);
-            let server = server(&[rows], ok()).await;
-            let r = configure("m", &mylar(&server), None, None, &[], false)
-                .await
-                .unwrap();
+            let server = server(&[rows], ok());
+            let r = configure(
+                "m",
+                &mylar(&server),
+                ConfigureRequest {
+                    usenet_retention: None,
+                    torrent: None,
+                    toggles: &[],
+                    execute: false,
+                },
+            )
+            .await
+            .unwrap();
             assert_eq!(r.changes.len(), 1);
             assert_eq!(r.changes[0].key, "failed_download_handling");
             assert_eq!(r.changes[0].target, "True");
@@ -1356,15 +1527,17 @@ mod tests {
             let r = configure(
                 "m",
                 &mylar(&server),
-                None,
-                None,
-                &[("failed_download_handling", false)],
-                false,
+                ConfigureRequest {
+                    usenet_retention: None,
+                    torrent: None,
+                    toggles: &[("failed_download_handling", false)],
+                    execute: false,
+                },
             )
             .await
             .unwrap();
             assert!(r.in_sync, "{:?}", r.changes);
-        })
+        });
     }
 
     #[test]
@@ -1374,24 +1547,42 @@ mod tests {
                 ("usenet_retention", "6000"),
                 ("failed_download_handling", "True"),
             ]);
-            let server = server(&[rows], ok()).await;
-            let r = configure("m", &mylar(&server), None, None, &[], false)
-                .await
-                .unwrap();
+            let server = server(&[rows], ok());
+            let r = configure(
+                "m",
+                &mylar(&server),
+                ConfigureRequest {
+                    usenet_retention: None,
+                    torrent: None,
+                    toggles: &[],
+                    execute: false,
+                },
+            )
+            .await
+            .unwrap();
             assert!(r.manual.is_empty(), "{:?}", r.manual);
             assert!(r.in_sync, "{:?}", r.changes);
-        })
+        });
     }
 
     #[test]
     fn zero_retention_is_rejected() {
         crate::mock::run(async {
-            let server = server(&[table(&[])], ok()).await;
-            assert!(configure("m", &mylar(&server), Some(0), None, &[], false)
-                .await
-                .is_err());
-            assert_eq!(writes(&server).await, 0);
-        })
+            let server = server(&[table(&[])], ok());
+            assert!(configure(
+                "m",
+                &mylar(&server),
+                ConfigureRequest {
+                    usenet_retention: Some(0),
+                    torrent: None,
+                    toggles: &[],
+                    execute: false
+                }
+            )
+            .await
+            .is_err());
+            assert_eq!(writes(&server), 0);
+        });
     }
 
     #[test]
@@ -1471,7 +1662,7 @@ mod tests {
         let mut rows = table(&[]);
         for k in CONFIG_KEYS {
             if !rows.iter().any(|(key, _)| key == k) {
-                rows.push((k.to_string(), "None".to_string()));
+                rows.push((k.to_string(), "None".to_owned()));
             }
         }
         set(&mut rows, "host_return", "None");
@@ -1561,14 +1752,14 @@ mod tests {
         let rekeyed = ini(&table(&[("sab_apikey", "^~$z$S0VZMnNhbHRzYWx0")]));
         assert_eq!(
             diff(&before, &rekeyed, &[]),
-            vec!["sab_apikey: *** -> ***".to_string()]
+            vec!["sab_apikey: *** -> ***".to_owned()]
         );
     }
 
     #[test]
     fn backlog_dry_run_shows_the_checked_folder() {
         crate::mock::run(async {
-            let server = server(&[table(&[])], ok()).await;
+            let server = server(&[table(&[])], ok());
             let r = process_backlog(
                 "m",
                 &mylar(&server),
@@ -1582,20 +1773,20 @@ mod tests {
             assert_eq!(r.folder, "/downloads/complete/comics");
             assert_eq!(r.allowed_by, "sab_directory /downloads/complete");
             assert_eq!(r.stuck_snatched, 1);
-            assert_eq!(writes(&server).await, 0);
-        })
+            assert_eq!(writes(&server), 0);
+        });
     }
 
     #[test]
     fn backlog_execute_queues_manual_run() {
         crate::mock::run(async {
-            let server = server(&[table(&[])], ok()).await;
+            let server = server(&[table(&[])], ok());
             let r = process_backlog("m", &mylar(&server), "/downloads/complete", 24, true)
                 .await
                 .unwrap();
             assert!(r.queued && !r.dry_run);
-            assert_eq!(writes(&server).await, 1);
-        })
+            assert_eq!(writes(&server), 1);
+        });
     }
 
     #[test]
@@ -1638,12 +1829,12 @@ mod tests {
     #[test]
     fn backlog_rejects_before_any_write() {
         crate::mock::run(async {
-            let server = server(&[table(&[])], ok()).await;
+            let server = server(&[table(&[])], ok());
             assert!(process_backlog("m", &mylar(&server), "/comics", 24, true)
                 .await
                 .is_err());
-            assert_eq!(writes(&server).await, 0);
-        })
+            assert_eq!(writes(&server), 0);
+        });
     }
 
     #[test]

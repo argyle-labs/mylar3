@@ -1,4 +1,4 @@
-pub const CONFIG_KEYS: &[&str] = &[
+pub(crate) const CONFIG_KEYS: &[&str] = &[
     "add_comics",
     "add_to_csv",
     "airdcpp_announce_bots",

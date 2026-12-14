@@ -1,6 +1,4 @@
-# Mylar3 - comic book library manager
-# docs: docs/mylar3.md
-
+---
 services:
   mylar3:
     image: lscr.io/linuxserver/mylar3:${MYLAR3_IMAGE_TAG:-latest}
