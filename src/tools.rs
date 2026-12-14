@@ -61,6 +61,7 @@ fn default_stuck_hours() -> u32 {
 }
 
 #[orca_tool(
+    id = "01a267e5-fd35-7dc7-b0a0-234c5d5e9546",
     domain = "mylar3",
     verb = "status",
     role = "read",
@@ -95,6 +96,7 @@ fn default_reconcile_limit() -> usize {
 }
 
 #[orca_tool(
+    id = "01a267e5-fd35-7b79-8718-4a62e27250eb",
     domain = "mylar3",
     verb = "snatched.reconcile",
     role = "read",
@@ -133,6 +135,7 @@ fn default_missing_after_days() -> u32 {
 }
 
 #[orca_tool(
+    id = "01a267e5-fd35-7e61-a06a-b5603bf50a35",
     domain = "mylar3",
     verb = "snatched.resolve",
     role = "admin",
@@ -178,6 +181,7 @@ fn default_log_lines() -> usize {
 }
 
 #[orca_tool(
+    id = "01a267e5-fd35-7b1c-b8c7-c8b67b847d79",
     domain = "mylar3",
     verb = "logs",
     role = "read",
@@ -249,6 +253,7 @@ pub struct ConfigureArgs {
 }
 
 #[orca_tool(
+    id = "01a267e5-fd35-7c28-b75b-8a765d08e9f3",
     domain = "mylar3",
     verb = "configure",
     role = "admin",
@@ -372,6 +377,7 @@ pub struct BacklogArgs {
 }
 
 #[orca_tool(
+    id = "01a267e5-fd35-7d58-ae82-302ca1243850",
     domain = "mylar3",
     verb = "backlog.process",
     role = "admin",
@@ -421,6 +427,7 @@ pub struct IssueArgs {
 }
 
 #[orca_tool(
+    id = "01a267e5-fd35-74d5-acea-f8b9a772d7ed",
     domain = "mylar3",
     verb = "issue.queue",
     role = "admin",
@@ -442,6 +449,7 @@ async fn mylar3_issue_queue(args: IssueArgs, ctx: &ToolCtx) -> Result<QueueRepor
 }
 
 #[orca_tool(
+    id = "01a267e5-fd35-71bf-9d42-ea08c1e1f3f3",
     domain = "mylar3",
     verb = "issue.fail",
     role = "admin",
@@ -482,6 +490,7 @@ fn default_wanted_limit() -> usize {
 }
 
 #[orca_tool(
+    id = "01a267e5-fd35-7ca5-b975-8d3b47eb9722",
     domain = "mylar3",
     verb = "wanted.list",
     role = "read",
@@ -506,6 +515,7 @@ pub struct AuditArgs {
 }
 
 #[orca_tool(
+    id = "01a267e5-fd35-7511-9d4c-ac3080146054",
     domain = "mylar3",
     verb = "series.audit",
     role = "read",
@@ -572,6 +582,7 @@ pub struct SeriesSearchArgs {
 }
 
 #[orca_tool(
+    id = "01a267e5-fd35-79a4-8436-5976807bc132",
     domain = "mylar3",
     verb = "series.search",
     role = "read",
@@ -663,6 +674,7 @@ fn want_budget(limit: usize, pace_ms: u64) -> Result<media::Budget> {
 }
 
 #[orca_tool(
+    id = "01a267e5-fd35-769d-b9e7-7fe74df859cb",
     domain = "mylar3",
     verb = "series.add",
     role = "admin",
@@ -692,6 +704,7 @@ async fn mylar3_series_add(args: SeriesAddArgs, ctx: &ToolCtx) -> Result<AddRepo
 }
 
 #[orca_tool(
+    id = "01a267e5-fd35-70f6-a67c-da855f71b15f",
     domain = "mylar3",
     verb = "series.want",
     role = "admin",
