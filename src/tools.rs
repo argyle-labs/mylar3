@@ -17,6 +17,7 @@ pub struct Mylar3Endpoint {
     pub name: String,
     #[secret]
     pub api_key: String,
+    /// Web UI login, needed to read settings when Mylar's web UI uses basic auth.
     pub web_username: Option<String>,
     #[secret]
     pub web_password: Option<String>,

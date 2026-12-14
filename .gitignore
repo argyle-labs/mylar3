@@ -3,4 +3,6 @@
 Cargo.lock.orig
 
 # local-dev orca override (never commit)
+/.cargo/config.toml
+
 /.worktrees/
