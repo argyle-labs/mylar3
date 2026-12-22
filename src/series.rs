@@ -3,8 +3,9 @@ use std::collections::BTreeMap;
 use plugin_toolkit::media::{
     reconcile_series, sequence_gaps, AddRequest, Budget, Collection, ExternalId, GapPolicy,
     LibraryEntry, LibraryServer, LibraryState, MediaCapability, MediaError, MediaIdentity,
-    MediaMutation, MediaType, Metadata, NumberRange, QualityPolicy, ReleaseRef, RequestState,
-    RequestStatus, Requester, Scope, SearchHit, SeqNumber, SeriesSize, SkipReason, SparsePolicy,
+    MediaMutation, MediaReconcilePlan, MediaType, Metadata, NumberRange, QualityPolicy, ReleaseRef,
+    RequestState, RequestStatus, Requester, Scope, SearchHit, SeqNumber, SeriesSize, SkipReason,
+    SparsePolicy,
 };
 use plugin_toolkit::prelude::*;
 use plugin_toolkit::reactor;
@@ -737,13 +738,15 @@ pub(crate) async fn want(
         owned: read.comics.iter().flat_map(|c| owned(&c.issues)).collect(),
     };
     let out = reconcile_series(
-        &expected,
+        MediaReconcilePlan {
+            expected: &expected,
+            quality: &QualityPolicy::default(),
+            scope: &Scope::All,
+            dry_run: !execute,
+        },
         &q,
         &q,
-        &QualityPolicy::default(),
-        &Scope::All,
         budget,
-        !execute,
     )
     .await?;
     let mut rows = Vec::new();

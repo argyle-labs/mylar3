@@ -303,9 +303,11 @@ impl Mylar {
             return Ok(req);
         };
         let token = crate::secret::base64_encode(format!("{user}:{pass}").as_bytes());
-        let value = HeaderValue::from_str(&format!("Basic {token}")).map_err(|_| {
-            anyhow!("web_username/web_password hold a character a header cannot carry")
-        })?;
+        let value = format!("Basic {token}")
+            .parse::<HeaderValue>()
+            .map_err(|_| {
+                anyhow!("web_username/web_password hold a character a header cannot carry")
+            })?;
         Ok(req.header("authorization", value))
     }
 

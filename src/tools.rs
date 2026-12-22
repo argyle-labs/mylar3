@@ -822,7 +822,11 @@ mod tests {
 
     #[test]
     fn writes_act_by_default_and_honour_dry_run() {
-        let aware = plugin_toolkit::dispatch::dry_run_aware_names();
+        let aware = plugin_toolkit::tool_registry::registered_tools()
+            .iter()
+            .filter(|t| t.dry_run_aware())
+            .map(|t| t.name())
+            .collect::<Vec<_>>();
         for n in [
             "mylar3.snatched.resolve",
             "mylar3.configure",
