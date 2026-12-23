@@ -299,7 +299,7 @@ pub(crate) fn map(ini: &ConfigIni, client: &ConfiguredDownloadClient) -> Result<
     let directory = present("directory", client.directory.as_deref())?;
     let client_directory = present("client_directory", client.client_directory.as_deref())?;
     let priority_given = present("priority", client.priority.as_deref())?;
-    let fields = Fields {
+    let fields = AcquisitionFields {
         provider,
         url,
         username,
@@ -357,7 +357,7 @@ pub(crate) fn map(ini: &ConfigIni, client: &ConfiguredDownloadClient) -> Result<
 }
 
 #[derive(Clone, Copy)]
-struct Fields<'a> {
+struct AcquisitionFields<'a> {
     provider: ClientProvider,
     url: Option<&'a str>,
     username: Option<&'a str>,
@@ -367,7 +367,7 @@ struct Fields<'a> {
     client_directory: Option<&'a str>,
 }
 
-impl<'a> Fields<'a> {
+impl<'a> AcquisitionFields<'a> {
     fn url(&self) -> Result<&'a str> {
         let url = self
             .url
@@ -383,7 +383,7 @@ impl<'a> Fields<'a> {
 }
 
 fn torrent_settings(
-    f: &Fields<'_>,
+    f: &AcquisitionFields<'_>,
     put: &mut impl FnMut(&'static str, Option<&str>, &'static str),
 ) -> Result<()> {
     match f.provider {

@@ -171,7 +171,7 @@ async fn mylar3_snatched_resolve(args: ResolveArgs, ctx: &ToolCtx) -> Result<Res
 
 #[orca_struct(args)]
 #[derive(Debug)]
-pub struct LogsArgs {
+pub struct Mylar3LogsArgs {
     #[orca(description = "Registered mylar3 endpoint name.")]
     #[arg(long)]
     pub(crate) name: String,
@@ -200,7 +200,7 @@ const fn default_log_lines() -> usize {
     role = "read",
     description = "Tail Mylar's log. Reads the web log table, since the API's getLogs is always empty on v0.11."
 )]
-async fn mylar3_logs(args: LogsArgs, _ctx: &ToolCtx) -> Result<LogsReport> {
+async fn mylar3_logs(args: Mylar3LogsArgs, _ctx: &ToolCtx) -> Result<LogsReport> {
     let m = connect(&args.name).await?;
     logs::logs(
         &m,
@@ -783,25 +783,13 @@ async fn mylar3_series_want(args: SeriesWantArgs, ctx: &ToolCtx) -> Result<WantR
 #[cfg(test)]
 mod tests {
     use super::*;
-    use plugin_toolkit::contract::config::{Config, Model, Ports};
+    use plugin_toolkit::contract::config::Config;
     use plugin_toolkit::contract::CallerIdentity;
-    use std::path::PathBuf;
+    use std::path::Path;
     use std::sync::Arc;
 
     fn ctx(role: Option<&str>) -> ToolCtx {
-        let cfg = Arc::new(Config {
-            anthropic_api_key: None,
-            lmstudio_url: String::new(),
-            ollama_url: String::new(),
-            default_model: Model::LMStudio {
-                id: String::new(),
-                url: String::new(),
-            },
-            app_dir: PathBuf::from("/nonexistent"),
-            memory_root: PathBuf::from("/nonexistent"),
-            db_path: PathBuf::from("/nonexistent/orca.db"),
-            ports: Ports::default(),
-        });
+        let cfg = Arc::new(Config::under(Path::new("/nonexistent")));
         let ctx = ToolCtx::new(cfg);
         match role {
             Some(role) => ctx.with_auth(CallerIdentity {
@@ -822,7 +810,11 @@ mod tests {
 
     #[test]
     fn writes_act_by_default_and_honour_dry_run() {
-        let aware = plugin_toolkit::dispatch::dry_run_aware_names();
+        let aware = plugin_toolkit::tool_registry::registered_tools()
+            .iter()
+            .filter(|t| t.dry_run_aware())
+            .map(|t| t.name())
+            .collect::<Vec<_>>();
         for n in [
             "mylar3.snatched.resolve",
             "mylar3.configure",
