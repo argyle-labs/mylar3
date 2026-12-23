@@ -1,7 +1,5 @@
 Candidate: mylar3 orca:orca-system
 ConfigureArgs: mylar3 orca:orca-service
-Inputs: mylar3 orca:orca-system
-LogsArgs: mylar3 orca:orca-system
 Page: mylar3 orca:orca-contract orca:orca-db
 Request: mylar3 orca:orca-plugin-toolkit orca:orca-utils orca:orca-wol
 Resolved: mylar3 orca:orca-contract

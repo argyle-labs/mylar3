@@ -171,7 +171,7 @@ async fn mylar3_snatched_resolve(args: ResolveArgs, ctx: &ToolCtx) -> Result<Res
 
 #[orca_struct(args)]
 #[derive(Debug)]
-pub struct LogsArgs {
+pub struct Mylar3LogsArgs {
     #[orca(description = "Registered mylar3 endpoint name.")]
     #[arg(long)]
     pub(crate) name: String,
@@ -200,7 +200,7 @@ const fn default_log_lines() -> usize {
     role = "read",
     description = "Tail Mylar's log. Reads the web log table, since the API's getLogs is always empty on v0.11."
 )]
-async fn mylar3_logs(args: LogsArgs, _ctx: &ToolCtx) -> Result<LogsReport> {
+async fn mylar3_logs(args: Mylar3LogsArgs, _ctx: &ToolCtx) -> Result<LogsReport> {
     let m = connect(&args.name).await?;
     logs::logs(
         &m,

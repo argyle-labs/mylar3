@@ -105,7 +105,7 @@ pub struct ReconcileReport {
     pub(crate) rows: Vec<ReconciledSnatch>,
 }
 
-struct Inputs {
+struct ReconcileInputs {
     sab_host: String,
     category: String,
     history: Vec<Snatch>,
@@ -114,7 +114,7 @@ struct Inputs {
     series: status::SeriesIssues,
 }
 
-async fn fetch(m: &Mylar, stuck_hours: u32) -> Result<Inputs> {
+async fn fetch(m: &Mylar, stuck_hours: u32) -> Result<ReconcileInputs> {
     let ini = m.config().await?;
     let (host, key, category) = sab_settings(&ini)?;
     let (history, series) =
@@ -122,7 +122,7 @@ async fn fetch(m: &Mylar, stuck_hours: u32) -> Result<Inputs> {
     let sab = Sab::new(host, key);
     let queue = sab.queue().await?;
     let slots = sab.history().await?;
-    Ok(Inputs {
+    Ok(ReconcileInputs {
         sab_host: sab.base().to_owned(),
         category,
         history,
@@ -132,7 +132,7 @@ async fn fetch(m: &Mylar, stuck_hours: u32) -> Result<Inputs> {
     })
 }
 
-impl Inputs {
+impl ReconcileInputs {
     fn classify(&self, name: &str, stuck_hours: u32, now: Timestamp) -> Classified {
         let sources = Sources {
             sab_host: &self.sab_host,
