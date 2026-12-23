@@ -783,25 +783,13 @@ async fn mylar3_series_want(args: SeriesWantArgs, ctx: &ToolCtx) -> Result<WantR
 #[cfg(test)]
 mod tests {
     use super::*;
-    use plugin_toolkit::contract::config::{Config, Model, Ports};
+    use plugin_toolkit::contract::config::Config;
     use plugin_toolkit::contract::CallerIdentity;
-    use std::path::PathBuf;
+    use std::path::Path;
     use std::sync::Arc;
 
     fn ctx(role: Option<&str>) -> ToolCtx {
-        let cfg = Arc::new(Config {
-            anthropic_api_key: None,
-            lmstudio_url: String::new(),
-            ollama_url: String::new(),
-            default_model: Model::LMStudio {
-                id: String::new(),
-                url: String::new(),
-            },
-            app_dir: PathBuf::from("/nonexistent"),
-            memory_root: PathBuf::from("/nonexistent"),
-            db_path: PathBuf::from("/nonexistent/orca.db"),
-            ports: Ports::default(),
-        });
+        let cfg = Arc::new(Config::under(Path::new("/nonexistent")));
         let ctx = ToolCtx::new(cfg);
         match role {
             Some(role) => ctx.with_auth(CallerIdentity {
