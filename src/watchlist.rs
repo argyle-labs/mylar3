@@ -54,7 +54,7 @@ pub(crate) struct AddRow {
     #[orca(description = "Issues this run queues (or, on a dry run, would queue).")]
     pub(crate) selected: Option<usize>,
     #[orca(
-        description = "Unowned issues left unqueued by the run limit; re-run `series.add` to queue them."
+        description = "Unowned issues left unqueued by the run limit; re-run `media.unit.want` to queue them."
     )]
     pub(crate) remaining: Option<usize>,
     #[orca(
@@ -156,7 +156,7 @@ pub(crate) fn comic_ids(ids: &[String]) -> Result<Vec<String>> {
         .collect())
 }
 
-fn canonical(id: &str) -> Option<String> {
+pub(crate) fn canonical(id: &str) -> Option<String> {
     media::comicvine_volume_id(id).ok().map(bare)
 }
 
@@ -177,7 +177,7 @@ pub(crate) fn run_deadline(secs: u64) -> Duration {
 }
 
 const DEADLINE_HIT: &str =
-    "incomplete: run deadline reached; re-run mylar3.series.add with the same ids to continue";
+    "incomplete: run deadline reached; re-run media.unit.want with the same comicvine ids to continue";
 
 async fn imported(
     m: &Mylar,
@@ -333,7 +333,7 @@ async fn want_issues(
         let of = expected.map_or_else(|| "an unknown number of".into(), |t| t.to_string());
         row.pending = Some(format!(
             "incomplete: {loaded} of {of} issues loaded and still rising; once its ComicVine \
-             refresh finishes, re-run mylar3.series.add with the same id to queue the rest"
+             refresh finishes, re-run media.unit.want with the same comicvine id to queue the rest"
         ));
         return Ok(());
     }
@@ -343,7 +343,7 @@ async fn want_issues(
     if loaded == 0 {
         bail!(
             "Mylar lists no issues to want yet; once its ComicVine refresh finishes, re-run \
-             mylar3.series.add with the same id to queue them"
+             media.unit.want with the same comicvine id to queue them"
         );
     }
     Ok(())
@@ -399,7 +399,7 @@ pub(crate) async fn add(
             if !row.listing.already_listed && new >= max_new {
                 row.pending = Some(format!(
                     "not attempted: max_new {max_new} new series per run reached; re-run \
-                     mylar3.series.add with the same ids to add it"
+                     media.unit.want with the same comicvine ids to add it"
                 ));
             } else if deadline.reached() {
                 row.pending = Some(DEADLINE_HIT.into());
@@ -458,7 +458,7 @@ async fn add_and_want(run: &AddRun<'_>, budget: &mut WantBudget, row: &mut AddRo
     }
     if row.listing.added && budget.take(1) == 0 {
         row.pending = Some(
-            "want deferred: this run's search limit is used up; re-run mylar3.series.add with \
+            "want deferred: this run's search limit is used up; re-run media.unit.want with \
              the same id to queue its issues"
                 .into(),
         );
@@ -791,7 +791,7 @@ mod tests {
                 .unwrap();
             assert_eq!((r.added, r.series_failed, r.issues_failed), (1, 1, 0));
             let err = r.series[0].error.as_deref().unwrap();
-            assert!(err.contains("re-run mylar3.series.add"), "{err}");
+            assert!(err.contains("re-run media.unit.want"), "{err}");
         });
     }
 
