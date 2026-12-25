@@ -223,3 +223,15 @@ impl MockBuilder {
         }
     }
 }
+
+pub(crate) fn mylar(server: &MockServer) -> crate::api::Mylar {
+    crate::api::Mylar::new(&server.uri(), "KEY", None)
+}
+
+pub(crate) fn mount_api(server: &MockServer, cmd: &str, body: impl Serialize + Send) {
+    Mock::given(matchers::method("GET"))
+        .and(matchers::path("/api"))
+        .and(matchers::query_param("cmd", cmd))
+        .respond_with(ResponseTemplate::new(200).set_body_json(body))
+        .mount(server);
+}

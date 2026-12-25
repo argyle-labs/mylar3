@@ -224,7 +224,7 @@ pub(crate) struct ResolvedGrab {
 
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ResolveReport {
+pub(crate) struct ResolveReport {
     pub(crate) name: String,
     pub(crate) threshold_hours: u32,
     #[orca(description = "`sab_missing` grabs younger than this stay `review`.")]

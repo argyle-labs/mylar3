@@ -105,7 +105,7 @@ pub(crate) struct SeriesError {
 
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AuditReport {
+pub(crate) struct AuditReport {
     pub(crate) name: String,
     pub(crate) series_checked: usize,
     #[orca(
@@ -157,7 +157,7 @@ pub(crate) struct WantRow {
 
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WantReport {
+pub(crate) struct WantReport {
     pub(crate) name: String,
     pub(crate) dry_run: bool,
     pub(crate) queued: usize,

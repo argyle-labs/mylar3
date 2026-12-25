@@ -19,22 +19,14 @@ use crate::tools;
 use crate::watchlist;
 
 const NAME: &str = "mylar3";
-/// Mylar's IssueID; the ComicVine issue id for watchlist issues.
 const ISSUE_SOURCE: &str = "comicvine_issue";
 const WANT_LIMIT: usize = 50;
 const WANT_PACE_MS: u64 = 2000;
 
-/// Mylar acquires comics. A series is addressed by its `comicvine` volume id (or
-/// its watchlist name as the title); one issue by its `comicvine_issue` id, plus
-/// the volume id when it is an annual.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Mylar3Media;
 
 fn other(e: impl std::fmt::Display) -> MediaError {
-    MediaError::Other(format!("{e:#}"))
-}
-
-fn anyhow_err(e: plugin_toolkit::anyhow::Error) -> MediaError {
     MediaError::Other(format!("{e:#}"))
 }
 
@@ -53,7 +45,7 @@ async fn connect() -> Result<(String, Mylar), MediaError> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Target {
+enum Locus {
     Issue {
         issue_id: String,
         comic_id: Option<String>,
@@ -80,10 +72,10 @@ fn issue_id(identity: &MediaIdentity) -> Option<String> {
         .map(|e| e.id.trim().to_owned())
 }
 
-fn locate(identity: &MediaIdentity) -> Result<Target, MediaError> {
+fn locate(identity: &MediaIdentity) -> Result<Locus, MediaError> {
     let comic_id = volume_id(identity);
     if let Some(issue_id) = issue_id(identity) {
-        return Ok(Target::Issue { issue_id, comic_id });
+        return Ok(Locus::Issue { issue_id, comic_id });
     }
     let title = identity.title.trim().to_owned();
     if comic_id.is_none() && title.is_empty() {
@@ -91,7 +83,7 @@ fn locate(identity: &MediaIdentity) -> Result<Target, MediaError> {
             "name a series by a comicvine id or its title, or an issue by a {ISSUE_SOURCE} id"
         )));
     }
-    Ok(Target::Series { comic_id, title })
+    Ok(Locus::Series { comic_id, title })
 }
 
 struct IssueRef<'a> {
@@ -103,9 +95,6 @@ struct IssueRef<'a> {
 }
 
 fn issue_identity(r: &IssueRef<'_>) -> MediaIdentity {
-    // Annuals number their own sequence, so they get a series of their own to keep
-    // their numbers out of the regular issues' gap audit. Mylar's wanted list
-    // already names them `<series> Annual`.
     let series = r.series.map(|s| {
         if r.annual && !s.to_ascii_lowercase().ends_with(" annual") {
             format!("{s} Annual")
@@ -155,9 +144,9 @@ async fn resolve_issue(
     let Some(comic_id) = comic_id else {
         return issues::resolve(m, Some(issue_id), None, None, false)
             .await
-            .map_err(anyhow_err);
+            .map_err(other);
     };
-    let comic = m.comic(comic_id).await.map_err(anyhow_err)?;
+    let comic = m.comic(comic_id).await.map_err(other)?;
     let has = |i: &&IssueState| i.id.as_deref() == Some(issue_id);
     let (issue, annual) = match comic.issues.iter().find(has) {
         Some(i) => (i, false),
@@ -187,12 +176,10 @@ fn want_budget() -> Result<media::Budget, MediaError> {
     media::Budget::new(WANT_LIMIT, &policy).map_err(other)
 }
 
-// Mylar's queue always marks Wanted and requests a search together, so
-// `search_now` cannot hold the search back.
 async fn want(name: &str, m: &Mylar, req: &AddRequest) -> Result<RequestStatus, MediaError> {
     let execute = !req.dry_run;
     match locate(&req.identity)? {
-        Target::Issue { issue_id, comic_id } => {
+        Locus::Issue { issue_id, comic_id } => {
             let target = resolve_issue(m, &issue_id, comic_id.as_deref()).await?;
             if !execute {
                 return Ok(status(
@@ -201,15 +188,15 @@ async fn want(name: &str, m: &Mylar, req: &AddRequest) -> Result<RequestStatus, 
                     format!("dry run: would queue issue {issue_id}"),
                 ));
             }
-            let r = issues::queue(name, m, target).await.map_err(anyhow_err)?;
+            let r = issues::queue(name, m, target).await.map_err(other)?;
             Ok(status(
                 &req.identity,
                 RequestState::Searching,
                 format!("issue {} marked Wanted, search requested", r.issue_id),
             ))
         }
-        Target::Series { comic_id, title } => {
-            let index = m.index().await.map_err(anyhow_err)?;
+        Locus::Series { comic_id, title } => {
+            let index = m.index().await.map_err(other)?;
             match comic_id {
                 None => {
                     let id = issues::match_series(&index, &title).map_err(|e| {
@@ -247,7 +234,7 @@ async fn want_listed(
         &mut want_budget()?,
     )
     .await
-    .map_err(anyhow_err)?;
+    .map_err(other)?;
     let state = if r.queued > 0 {
         RequestState::Searching
     } else {
@@ -296,7 +283,7 @@ async fn add_series(
         ),
     )
     .await
-    .map_err(anyhow_err)?;
+    .map_err(other)?;
     let row = r.series.first();
     if let Some(e) = row.and_then(|s| s.error.as_deref()) {
         return Err(MediaError::Other(format!("series {comic_id}: {e}")));
@@ -328,7 +315,7 @@ async fn blocklist(
     m: &Mylar,
     req: &BlocklistRequest,
 ) -> Result<RequestStatus, MediaError> {
-    let Target::Issue { issue_id, comic_id } = locate(&req.identity)? else {
+    let Locus::Issue { issue_id, comic_id } = locate(&req.identity)? else {
         return Err(MediaError::NotFound(format!(
             "blocklist addresses one issue; give its {ISSUE_SOURCE} id"
         )));
@@ -341,8 +328,7 @@ async fn blocklist(
             format!("dry run: would fail issue {issue_id}'s newest Snatched grab"),
         ));
     }
-    // Mylar fails the issue's newest Snatched grab; it has no per-release handle.
-    let r = issues::fail(name, m, target).await.map_err(anyhow_err)?;
+    let r = issues::fail(name, m, target).await.map_err(other)?;
     Ok(RequestStatus {
         identity: req.identity.clone(),
         state: if r.search_requested {
@@ -363,7 +349,7 @@ async fn blocklist(
 }
 
 async fn wanted_list(m: &Mylar) -> Result<Vec<RequestStatus>, MediaError> {
-    let w = m.wanted().await.map_err(anyhow_err)?;
+    let w = m.wanted().await.map_err(other)?;
     Ok(w.issues
         .iter()
         .map(|i| (i, false))
@@ -395,7 +381,7 @@ async fn wanted_search(
                 message: Some("dry run: would ask Mylar to search every Wanted issue".into()),
             });
         }
-        m.force_search().await.map_err(anyhow_err)?;
+        m.force_search().await.map_err(other)?;
         return Ok(MediaMutation {
             ok: true,
             message: Some("Mylar searching every Wanted issue".into()),
@@ -429,8 +415,6 @@ async fn wanted_search(
     })
 }
 
-// Fails stuck grabs SAB reports failed, then post-processes every folder SAB
-// completed: the two halves of finishing a Snatched grab.
 async fn import_trigger(
     name: &str,
     m: &Mylar,
@@ -453,7 +437,7 @@ async fn import_trigger(
         },
     )
     .await
-    .map_err(anyhow_err)?;
+    .map_err(other)?;
     let folders: BTreeSet<&str> = r
         .rows
         .iter()
@@ -487,7 +471,7 @@ async fn import_trigger(
 }
 
 async fn units(m: &Mylar) -> Result<Vec<MediaUnit>, MediaError> {
-    let read = series::read(m, None).await.map_err(anyhow_err)?;
+    let read = series::read(m, None).await.map_err(other)?;
     let owned = |i: &&IssueState| {
         !issues::wantable(
             i.status.as_deref(),
@@ -504,8 +488,6 @@ async fn units(m: &Mylar) -> Result<Vec<MediaUnit>, MediaError> {
         let annuals = c.annuals.iter().filter(owned).map(|i| (i, true));
         out.extend(issues.chain(annuals).map(|(i, annual)| MediaUnit {
             media_type: MediaType::Comics,
-            // No volume id: units merge on any shared id, which would fold a
-            // series' issues into one unit.
             identity: issue_identity(&IssueRef {
                 series: Some(name),
                 comic_id: None,
@@ -525,7 +507,7 @@ async fn units(m: &Mylar) -> Result<Vec<MediaUnit>, MediaError> {
 async fn list(m: &Mylar) -> Result<Vec<MediaItem>, MediaError> {
     Ok(m.index()
         .await
-        .map_err(anyhow_err)?
+        .map_err(other)?
         .into_iter()
         .filter_map(|s| {
             let id = s.id?;
@@ -540,9 +522,7 @@ async fn list(m: &Mylar) -> Result<Vec<MediaItem>, MediaError> {
 }
 
 async fn search(name: &str, m: &Mylar, query: &str) -> Result<Vec<MediaItem>, MediaError> {
-    let r = watchlist::search(name, m, query)
-        .await
-        .map_err(anyhow_err)?;
+    let r = watchlist::search(name, m, query).await.map_err(other)?;
     Ok(r.candidates
         .into_iter()
         .map(|c| {
@@ -564,12 +544,11 @@ async fn scan(m: &Mylar, req: &ScanRequest) -> Result<MediaMutation, MediaError>
     let comic_id = match &req.scope {
         Scope::Item(identity) => match volume_id(identity) {
             Some(id) => id,
-            None => issues::match_series(&m.index().await.map_err(anyhow_err)?, &identity.title)
-                .map_err(anyhow_err)?,
+            None => issues::match_series(&m.index().await.map_err(other)?, &identity.title)
+                .map_err(other)?,
         },
         Scope::Library(series) => {
-            issues::match_series(&m.index().await.map_err(anyhow_err)?, series)
-                .map_err(anyhow_err)?
+            issues::match_series(&m.index().await.map_err(other)?, series).map_err(other)?
         }
         Scope::All | Scope::Path(_) => {
             return Err(MediaError::Other(
@@ -583,7 +562,7 @@ async fn scan(m: &Mylar, req: &ScanRequest) -> Result<MediaMutation, MediaError>
             message: Some(format!("dry run: would refresh series {comic_id}")),
         });
     }
-    m.refresh_comic(&comic_id).await.map_err(anyhow_err)?;
+    m.refresh_comic(&comic_id).await.map_err(other)?;
     Ok(MediaMutation {
         ok: true,
         message: Some(format!("series {comic_id} refreshing from ComicVine")),
@@ -667,21 +646,10 @@ mod tests {
     use super::*;
     use crate::mock::matchers::{method, path, query_param};
     use crate::mock::{Mock, MockServer, ResponseTemplate};
-    use plugin_toolkit::serde::Serialize;
     use plugin_toolkit::serde_json::json;
     use plugin_toolkit::time::Timestamp;
 
-    fn client(server: &MockServer) -> Mylar {
-        Mylar::new(&server.uri(), "KEY", None)
-    }
-
-    fn api(server: &MockServer, cmd: &str, body: impl Serialize + Send) {
-        Mock::given(method("GET"))
-            .and(path("/api"))
-            .and(query_param("cmd", cmd))
-            .respond_with(ResponseTemplate::new(200).set_body_json(body))
-            .mount(server);
-    }
+    use crate::mock::{mount_api as api, mylar as client};
 
     fn text(server: &MockServer, cmd: &str, body: &str) {
         Mock::given(method("GET"))
@@ -761,14 +729,14 @@ mod tests {
         let issue = named("", vec![id("comicvine", "4050-100"), id(ISSUE_SOURCE, "7")]);
         assert_eq!(
             locate(&issue).unwrap(),
-            Target::Issue {
+            Locus::Issue {
                 issue_id: "7".into(),
                 comic_id: Some("100".into())
             }
         );
         assert_eq!(
             locate(&named("Saga", vec![])).unwrap(),
-            Target::Series {
+            Locus::Series {
                 comic_id: None,
                 title: "Saga".into()
             }

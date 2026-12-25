@@ -442,8 +442,6 @@ impl Mylar {
         self.api_ack("forceSearch", &[]).await
     }
 
-    // These commands reply with free text or a bare envelope, so only an explicit
-    // refusal counts as failure.
     async fn api_ack(&self, cmd: &str, params: &[(&str, &str)]) -> Result<()> {
         match self.api_raw(cmd, params).await? {
             ResponseBody::Json { json } => {
@@ -454,7 +452,10 @@ impl Mylar {
                 {
                     bail!("mylar {cmd} refused: {}", self.redact(msg));
                 }
-                if json.get("success").and_then(|v| v.as_bool()) == Some(false) {
+                if json
+                    .get("success")
+                    .is_some_and(|v| v.as_bool() == Some(false))
+                {
                     bail!(
                         "mylar {cmd} refused: {}",
                         clip(&self.redact(&json.to_string()))

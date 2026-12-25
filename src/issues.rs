@@ -24,7 +24,7 @@ const MAYBE_APPLIED: &str = "the write may already have been applied; check stat
 
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct QueueReport {
+pub(crate) struct QueueReport {
     pub(crate) name: String,
     pub(crate) issue_id: String,
     pub(crate) comic_id: Option<String>,
@@ -42,7 +42,7 @@ pub struct QueueReport {
 
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FailReport {
+pub(crate) struct FailReport {
     pub(crate) name: String,
     pub(crate) issue_id: String,
     pub(crate) comic_id: String,
@@ -360,17 +360,7 @@ mod tests {
     use crate::mock::{Mock, MockServer, ResponseTemplate};
     use plugin_toolkit::serde_json::json;
 
-    fn client(server: &MockServer) -> Mylar {
-        Mylar::new(&server.uri(), "KEY", None)
-    }
-
-    fn api(server: &MockServer, cmd: &str, body: impl Serialize + Send) {
-        Mock::given(method("GET"))
-            .and(path("/api"))
-            .and(query_param("cmd", cmd))
-            .respond_with(ResponseTemplate::new(200).set_body_json(body))
-            .mount(server);
-    }
+    use crate::mock::{mount_api as api, mylar as client};
 
     fn watchlist(server: &MockServer) {
         api(

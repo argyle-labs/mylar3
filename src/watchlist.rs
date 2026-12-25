@@ -22,7 +22,7 @@ pub(crate) struct Candidate {
 
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SearchReport {
+pub(crate) struct SearchReport {
     pub(crate) name: String,
     pub(crate) query: String,
     pub(crate) candidates: Vec<Candidate>,
@@ -88,7 +88,7 @@ pub(crate) struct Listing {
 
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AddReport {
+pub(crate) struct AddReport {
     pub(crate) name: String,
     pub(crate) dry_run: bool,
     pub(crate) want: bool,
