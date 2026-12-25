@@ -3,6 +3,7 @@ mod api;
 mod definitions;
 mod issues;
 mod logs;
+mod media;
 mod reconcile;
 mod remediate;
 mod sab;
@@ -14,6 +15,8 @@ mod watchlist;
 
 #[cfg(test)]
 mod mock;
+
+pub use media::Mylar3Media;
 
 use plugin_toolkit::service::{
     BoxFuture, Routes, Runtime, ServiceBackend, ServiceCapability, ServiceError, ServiceStatus,

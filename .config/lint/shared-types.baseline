@@ -5,4 +5,3 @@ Request: mylar3 orca:orca-plugin-toolkit orca:orca-utils orca:orca-wol
 Resolved: mylar3 orca:orca-contract
 ResponseBody: mylar3 orca:orca-utils
 State: mylar3 orca:orca-auth orca:orca-notifications
-StatusArgs: mylar3 orca:orca-config-source orca:orca-storage

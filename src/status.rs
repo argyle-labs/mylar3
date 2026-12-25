@@ -161,18 +161,18 @@ pub struct StatusReport {
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ComicAuditSummary {
-    #[orca(description = "Series with an issue `series.want` can queue.")]
+    #[orca(description = "Series with an issue `media.unit.want` can queue.")]
     pub(crate) wantable_series: usize,
     pub(crate) wantable_issues: usize,
     #[orca(
-        description = "Wantable issues with no IssueID; `series.want` reports them as error rows."
+        description = "Wantable issues with no IssueID; `media.unit.want` reports them as error rows."
     )]
     pub(crate) unqueueable_issues: usize,
-    #[orca(description = "Series with an annual `series.want` can queue.")]
+    #[orca(description = "Series with an annual `media.unit.want` can queue.")]
     pub(crate) wantable_annual_series: usize,
     pub(crate) wantable_annuals: usize,
     #[orca(
-        description = "Wantable annuals with no IssueID or no number; `series.want` reports them as error rows."
+        description = "Wantable annuals with no IssueID or no number; `media.unit.want` reports them as error rows."
     )]
     pub(crate) unqueueable_annuals: usize,
     #[orca(description = "Series with a whole-number gap that has no issue row.")]
@@ -333,7 +333,7 @@ fn grab_findings(ini: &ConfigIni, stuck_snatched: &StuckSnatched, stuck_hours: u
     if stuck_snatched.count > 0 {
         findings.push(format!(
             "{} issues stuck at Snatched for more than {}h (oldest {}); \
-             mylar3.snatched.resolve fails the dead grabs",
+             media.unit.import fails the dead grabs",
             stuck_snatched.count,
             stuck_hours,
             stuck_snatched.oldest.as_deref().unwrap_or("?"),
@@ -346,7 +346,7 @@ fn grab_findings(ini: &ConfigIni, stuck_snatched: &StuckSnatched, stuck_hours: u
              previews)"
         } else {
             "earlier grabs never imported and were not failed, so their releases stay \
-             eligible; mylar3.snatched.resolve fails them"
+             eligible; media.unit.import fails them"
         };
         findings.push(format!(
             "{} issues grabbed more than once: {cause}",
@@ -433,7 +433,7 @@ fn summarize(
         };
         findings.push(format!(
             "{} series have {} issues not Downloaded/Archived/Snatched/Ignored{unqueueable}; \
-             mylar3.series.audit lists them, mylar3.series.want queues them",
+             media.series.audit lists them, media.unit.want queues them",
             summary.wantable_series, summary.wantable_issues,
         ));
     }
@@ -444,27 +444,27 @@ fn summarize(
         };
         findings.push(format!(
             "{} series have {} annuals not Downloaded/Archived/Snatched/Ignored{unqueueable}; \
-             mylar3.series.audit lists them, mylar3.series.want queues them",
+             media.series.audit lists them, media.unit.want queues them",
             summary.wantable_annual_series, summary.wantable_annuals,
         ));
     }
     if summary.errors > 0 {
         findings.push(format!(
-            "{} series could not be audited (getComic failed); mylar3.series.audit lists the errors",
+            "{} series could not be audited (getComic failed); media.series.audit lists the errors",
             summary.errors,
         ));
     }
     if summary.gap_series > 0 {
         notes.push(format!(
             "{} series have {} numbering gaps with no issue row to queue; \
-             mylar3.series.search and mylar3.series.add, or a metadata refresh in Mylar, fill them",
+             a metadata refresh in Mylar (media.library.scan) fills them",
             summary.gap_series, summary.gaps,
         ));
     }
     if summary.renumbered_or_sparse > 0 {
         notes.push(format!(
             "{} series number far past their issue count (legacy renumbering or a bad metadata row), \
-             so their gaps are not listed and they count as incomplete; mylar3.series.audit shows each span",
+             so their gaps are not listed and they count as incomplete; media.series.audit shows each span",
             summary.renumbered_or_sparse,
         ));
     }
@@ -1324,7 +1324,7 @@ mod tests {
             assert!(s
                 .findings
                 .iter()
-                .any(|f| f.starts_with("1 series have 1 issues") && f.contains("series.want")));
+                .any(|f| f.starts_with("1 series have 1 issues") && f.contains("media.unit.want")));
             assert!(s.notes.iter().any(|n| n.contains("146 numbering gaps")));
         });
     }
@@ -1383,7 +1383,7 @@ mod tests {
         let s = status_with(Some(&a));
         assert_eq!(s.audit.as_ref().unwrap().gaps, 1);
         assert_eq!(s.notes.len(), 1);
-        assert!(s.findings.iter().all(|f| !f.contains("series.want")));
+        assert!(s.findings.iter().all(|f| !f.contains("media.unit.want")));
         let clean = status_with(None);
         assert_eq!(s.findings, clean.findings);
         assert_eq!(s.healthy, clean.healthy);
@@ -1431,7 +1431,7 @@ mod tests {
             .iter()
             .any(|f| f.starts_with("1 series have 1 issues")
                 && f.contains("(1 have no IssueID and cannot be queued)")
-                && f.contains("series.want")));
+                && f.contains("media.unit.want")));
     }
 
     #[test]
@@ -1468,7 +1468,7 @@ mod tests {
             .any(|f| f.starts_with("1 series have 3 annuals")
                 && f.contains("2 have no IssueID or number")
                 && f.contains("series.audit")
-                && f.contains("series.want")));
+                && f.contains("media.unit.want")));
     }
 
     #[test]

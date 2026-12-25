@@ -1,9 +1,6 @@
 use plugin_toolkit::prelude::*;
 
-use crate::api::{ArcIssue, ArcQueue, IssueState, Mylar, Series, Snatch, Wanted};
-
-pub(crate) const DEFAULT_LIMIT: usize = 200;
-pub(crate) const MAX_LIMIT: usize = 1000;
+use crate::api::{ArcIssue, ArcQueue, IssueState, Mylar, Series, Snatch};
 
 const HAVE: &[&str] = &["Downloaded", "Archived"];
 pub(crate) const SNATCHED: &str = "Snatched";
@@ -27,7 +24,7 @@ const MAYBE_APPLIED: &str = "the write may already have been applied; check stat
 
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct QueueReport {
+pub(crate) struct QueueReport {
     pub(crate) name: String,
     pub(crate) issue_id: String,
     pub(crate) comic_id: Option<String>,
@@ -45,7 +42,7 @@ pub struct QueueReport {
 
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FailReport {
+pub(crate) struct FailReport {
     pub(crate) name: String,
     pub(crate) issue_id: String,
     pub(crate) comic_id: String,
@@ -57,27 +54,6 @@ pub struct FailReport {
         description = "`failed_auto` is on, so Mylar requested a search skipping the failed release."
     )]
     pub(crate) search_requested: bool,
-}
-
-#[orca_struct]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct WantedEntry {
-    pub(crate) comic_id: Option<String>,
-    pub(crate) issue_id: Option<String>,
-    pub(crate) series: Option<String>,
-    pub(crate) issue_number: Option<String>,
-    pub(crate) release_date: Option<String>,
-    pub(crate) annual: bool,
-}
-
-#[orca_struct]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WantedReport {
-    pub(crate) name: String,
-    pub(crate) total: usize,
-    pub(crate) offset: usize,
-    pub(crate) limit: usize,
-    pub(crate) issues: Vec<WantedEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -334,7 +310,7 @@ pub(crate) async fn fail(name: &str, m: &Mylar, target: Resolved) -> Result<Fail
     let snatch = newest_snatch(&history, &target.issue_id).ok_or_else(|| {
         anyhow!(
             "issue {} has no Snatched grab in Mylar's history, so there is no release to fail; \
-             use mylar3.issue.queue to search again",
+             use media.unit.want to search again",
             target.issue_id
         )
     })?;
@@ -377,40 +353,6 @@ pub(crate) async fn fail(name: &str, m: &Mylar, target: Resolved) -> Result<Fail
     })
 }
 
-pub(crate) async fn wanted(
-    name: &str,
-    m: &Mylar,
-    offset: usize,
-    limit: usize,
-) -> Result<WantedReport> {
-    Ok(build_wanted(name, m.wanted().await?, offset, limit))
-}
-
-pub(crate) fn build_wanted(name: &str, w: Wanted, offset: usize, limit: usize) -> WantedReport {
-    let limit = limit.clamp(1, MAX_LIMIT);
-    let all: Vec<WantedEntry> = w
-        .issues
-        .into_iter()
-        .map(|i| (i, false))
-        .chain(w.annuals.into_iter().map(|i| (i, true)))
-        .map(|(i, annual)| WantedEntry {
-            comic_id: i.comic_id,
-            issue_id: i.issue_id,
-            series: i.comic_name,
-            issue_number: i.issue_number,
-            release_date: i.release_date,
-            annual,
-        })
-        .collect();
-    WantedReport {
-        name: name.to_owned(),
-        total: all.len(),
-        offset,
-        limit,
-        issues: all.into_iter().skip(offset).take(limit).collect(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -418,17 +360,7 @@ mod tests {
     use crate::mock::{Mock, MockServer, ResponseTemplate};
     use plugin_toolkit::serde_json::json;
 
-    fn client(server: &MockServer) -> Mylar {
-        Mylar::new(&server.uri(), "KEY", None)
-    }
-
-    fn api(server: &MockServer, cmd: &str, body: impl Serialize + Send) {
-        Mock::given(method("GET"))
-            .and(path("/api"))
-            .and(query_param("cmd", cmd))
-            .respond_with(ResponseTemplate::new(200).set_body_json(body))
-            .mount(server);
-    }
+    use crate::mock::{mount_api as api, mylar as client};
 
     fn watchlist(server: &MockServer) {
         api(
@@ -874,29 +806,6 @@ mod tests {
                 .unwrap_err()
                 .to_string();
             assert!(err.contains("forms login"), "{err}");
-        });
-    }
-
-    #[test]
-    fn wanted_lists_issues_then_annuals_paged() {
-        crate::mock::run(async {
-            let server = MockServer::start();
-            api(
-                &server,
-                "getWanted",
-                json!({
-                    "issues": [
-                        {"ComicName": "Saga", "Issue_Number": "1", "ComicID": "100", "IssueID": "9001"},
-                        {"ComicName": "Saga", "Issue_Number": "2", "ComicID": "100", "IssueID": "9002"}
-                    ],
-                    "annuals": [{"ComicName": "Saga Annual", "Issue_Number": "1", "IssueID": "9100"}]
-                }),
-            );
-            let r = wanted("m", &client(&server), 1, 5).await.unwrap();
-            assert_eq!(r.total, 3);
-            assert_eq!(r.issues.len(), 2);
-            assert_eq!(r.issues[0].issue_id.as_deref(), Some("9002"));
-            assert!(r.issues[1].annual);
         });
     }
 }

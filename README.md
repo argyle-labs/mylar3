@@ -84,17 +84,26 @@ plus detect + remediate tools against a registered endpoint (`mylar3.create`):
 orca mylar3.status --name comics                      # findings: retention, post-processing, stuck grabs, torrents, blocked providers
 orca mylar3.configure --name comics --dry-run         # previews the settings drift it would fix
 orca mylar3.configure --name comics --usenet-retention 6000
-orca mylar3.snatched.reconcile --name comics
-orca mylar3.snatched.resolve --name comics
-orca mylar3.backlog.process --name comics --folder /downloads/completed/comics
-orca mylar3.wanted.list --name comics
-orca mylar3.series.search --name comics --query "Secret Wars"
-orca mylar3.series.add --name comics --id 84935 --id 4050-17993 --dry-run
-orca mylar3.series.audit --name comics
-orca mylar3.series.want --name comics --series Saga --dry-run
-orca mylar3.issue.queue --name comics --series Saga --issue-number 12
-orca mylar3.issue.fail --name comics --issue-id 9012
 orca mylar3.configure --name comics --failed-download-handling true --failed-auto true
+orca mylar3.snatched.reconcile --name comics
+orca mylar3.backlog.process --name comics --folder /downloads/completed/comics
+```
+
+Acquisition runs through orca's generic `media.*` surface, which mylar3 serves
+as the `comics` acquirer (first enabled endpoint). A series is named by its
+ComicVine volume id (`comicvine:<id>`) or watchlist title; one issue by
+`comicvine_issue:<IssueID>`, plus `comicvine:<id>` for an annual:
+
+```sh
+orca media.unit.want --media-type comics --id comicvine:84935 --dry-run   # add + want a series
+orca media.unit.want --media-type comics --title Saga                     # want a listed series
+orca media.unit.want --media-type comics --id comicvine_issue:9012        # queue one issue
+orca media.unit.blocklist --media-type comics --id comicvine_issue:9012 --release last
+orca media.unit.import --media-type comics      # fail dead grabs, post-process completed ones
+orca media.wanted.list --media-type comics
+orca media.wanted.search --media-type comics    # Mylar searches every Wanted issue
+orca media.series.audit --media-type comics
+orca media.library.scan --media-type comics --library Saga                # refresh from ComicVine
 ```
 
 Mylar has no per-setting write: `mylar3.configure` submits the web

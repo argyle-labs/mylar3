@@ -434,6 +434,44 @@ impl Mylar {
         }
     }
 
+    pub(crate) async fn refresh_comic(&self, comic_id: &str) -> Result<()> {
+        self.api_ack("refreshComic", &[("id", comic_id)]).await
+    }
+
+    pub(crate) async fn force_search(&self) -> Result<()> {
+        self.api_ack("forceSearch", &[]).await
+    }
+
+    async fn api_ack(&self, cmd: &str, params: &[(&str, &str)]) -> Result<()> {
+        match self.api_raw(cmd, params).await? {
+            ResponseBody::Json { json } => {
+                if let Some(msg) = json
+                    .get("error")
+                    .and_then(|e| e.get("message"))
+                    .and_then(|m| m.as_str())
+                {
+                    bail!("mylar {cmd} refused: {}", self.redact(msg));
+                }
+                if json
+                    .get("success")
+                    .is_some_and(|v| v.as_bool() == Some(false))
+                {
+                    bail!(
+                        "mylar {cmd} refused: {}",
+                        clip(&self.redact(&json.to_string()))
+                    );
+                }
+                Ok(())
+            }
+            ResponseBody::Text { text }
+                if text.trim_start().to_ascii_lowercase().starts_with("error") =>
+            {
+                bail!("mylar {cmd} refused: {}", clip(&self.redact(&text)))
+            }
+            ResponseBody::Text { .. } => Ok(()),
+        }
+    }
+
     pub(crate) async fn queue_issue(&self, issue_id: &str) -> Result<()> {
         let body = self.api_raw("queueIssue", &[("id", issue_id)]).await?;
         match body {

@@ -105,7 +105,7 @@ pub(crate) struct SeriesError {
 
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AuditReport {
+pub(crate) struct AuditReport {
     pub(crate) name: String,
     pub(crate) series_checked: usize,
     #[orca(
@@ -157,7 +157,7 @@ pub(crate) struct WantRow {
 
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WantReport {
+pub(crate) struct WantReport {
     pub(crate) name: String,
     pub(crate) dry_run: bool,
     pub(crate) queued: usize,
@@ -181,18 +181,18 @@ pub struct WantReport {
     pub(crate) errors: Vec<SeriesError>,
 }
 
-struct Comic {
-    target: SeriesTarget,
-    issues: Vec<IssueState>,
-    annuals: Vec<IssueState>,
+pub(crate) struct Comic {
+    pub(crate) target: SeriesTarget,
+    pub(crate) issues: Vec<IssueState>,
+    pub(crate) annuals: Vec<IssueState>,
 }
 
-struct Read {
-    comics: Vec<Comic>,
-    errors: Vec<SeriesError>,
+pub(crate) struct Read {
+    pub(crate) comics: Vec<Comic>,
+    pub(crate) errors: Vec<SeriesError>,
 }
 
-type SeriesTarget = (String, Option<String>, Option<usize>);
+pub(crate) type SeriesTarget = (String, Option<String>, Option<usize>);
 
 fn targets(index: &[Series], series: Option<&str>) -> Result<Vec<SeriesTarget>> {
     match series {
@@ -210,7 +210,7 @@ fn targets(index: &[Series], series: Option<&str>) -> Result<Vec<SeriesTarget>> 
     }
 }
 
-async fn read(m: &Mylar, series: Option<&str>) -> Result<Read> {
+pub(crate) async fn read(m: &Mylar, series: Option<&str>) -> Result<Read> {
     read_index(m, &m.index().await?, series).await
 }
 
@@ -361,10 +361,6 @@ pub(crate) fn audit_series(
         gaps,
         annuals,
     }
-}
-
-pub(crate) async fn audit(name: &str, m: &Mylar, series: Option<&str>) -> Result<AuditReport> {
-    audit_index(name, m, &m.index().await?, series).await
 }
 
 pub(crate) async fn audit_index(
@@ -799,6 +795,10 @@ mod tests {
 
     fn client(server: &MockServer) -> Mylar {
         Mylar::new(&server.uri(), "KEY", None)
+    }
+
+    async fn audit(name: &str, m: &Mylar, series: Option<&str>) -> Result<AuditReport> {
+        audit_index(name, m, &m.index().await?, series).await
     }
 
     fn issue(id: &str, number: &str, status: &str) -> IssueState {
