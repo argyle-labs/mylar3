@@ -40,7 +40,7 @@ pub(crate) const DEFAULT_STUCK_HOURS: u32 = 24;
 
 #[orca_struct(args)]
 #[derive(Debug)]
-pub struct StatusArgs {
+pub struct Mylar3StatusArgs {
     #[orca(description = "Registered mylar3 endpoint name.")]
     #[arg(long)]
     pub(crate) name: String,
@@ -67,7 +67,7 @@ const fn default_stuck_hours() -> u32 {
     role = "read",
     description = "Detect settings drift and stuck grabs that silently break comic downloads."
 )]
-async fn mylar3_status(args: StatusArgs, _ctx: &ToolCtx) -> Result<StatusReport> {
+async fn mylar3_status(args: Mylar3StatusArgs, _ctx: &ToolCtx) -> Result<StatusReport> {
     let m = connect(&args.name).await?;
     status::status(&args.name, &m, args.stuck_hours, args.deep).await
 }
