@@ -10,7 +10,7 @@ use plugin_toolkit::media::{
 use plugin_toolkit::prelude::*;
 use plugin_toolkit::reactor;
 
-use crate::api::{IssueState, Mylar, Series};
+use crate::api::{IssueState, Mylar, MylarSeries};
 use crate::issues::{self, IssueInclude, IGNORED, SNATCHED};
 
 const READ_CONCURRENCY: usize = 4;
@@ -194,7 +194,7 @@ pub(crate) struct Read {
 
 pub(crate) type SeriesTarget = (String, Option<String>, Option<usize>);
 
-fn targets(index: &[Series], series: Option<&str>) -> Result<Vec<SeriesTarget>> {
+fn targets(index: &[MylarSeries], series: Option<&str>) -> Result<Vec<SeriesTarget>> {
     match series {
         Some(s) => {
             let id = issues::match_series(index, s)?;
@@ -214,7 +214,7 @@ pub(crate) async fn read(m: &Mylar, series: Option<&str>) -> Result<Read> {
     read_index(m, &m.index().await?, series).await
 }
 
-async fn read_index(m: &Mylar, index: &[Series], series: Option<&str>) -> Result<Read> {
+async fn read_index(m: &Mylar, index: &[MylarSeries], series: Option<&str>) -> Result<Read> {
     let targets = targets(index, series)?;
     let mut out = Read {
         comics: Vec::new(),
@@ -366,7 +366,7 @@ pub(crate) fn audit_series(
 pub(crate) async fn audit_index(
     name: &str,
     m: &Mylar,
-    index: &[Series],
+    index: &[MylarSeries],
     series: Option<&str>,
 ) -> Result<AuditReport> {
     let read = read_index(m, index, series).await?;
@@ -910,7 +910,7 @@ mod tests {
                 .mount(&server);
             let m = client(&server);
             for total in [None, Some(2)] {
-                let index = [Series {
+                let index = [MylarSeries {
                     id: Some("100".into()),
                     name: Some("Saga".into()),
                     total_issues: total,

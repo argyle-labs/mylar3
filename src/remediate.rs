@@ -371,36 +371,13 @@ fn normalized(v: &str) -> std::borrow::Cow<'_, [u8]> {
     let Some(b64) = v.strip_prefix(ENCRYPTED_PREFIX) else {
         return v.as_bytes().into();
     };
-    match base64_decode(b64) {
-        Some(mut bytes) if bytes.len() >= 8 => {
+    match plugin_toolkit::base64::base64_decode(b64) {
+        Ok(mut bytes) if bytes.len() >= 8 => {
             bytes.truncate(bytes.len() - 8);
             bytes.into()
         }
         _ => v.as_bytes().into(),
     }
-}
-
-fn base64_decode(s: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(s.len() * 3 / 4);
-    let (mut acc, mut bits) = (0u32, 0u32);
-    for c in s.trim_end_matches('=').bytes() {
-        let v = match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            _ => return None,
-        };
-        acc = (acc << 6) | u32::from(v);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            let [low, ..] = (acc >> bits).to_le_bytes();
-            out.push(low);
-        }
-    }
-    Some(out)
 }
 
 fn shown(key: &str, planned: &[SettingChange]) -> bool {
