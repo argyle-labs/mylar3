@@ -1,6 +1,6 @@
 use plugin_toolkit::prelude::*;
 
-use crate::api::{ArcIssue, ArcQueue, IssueState, Mylar, Series, Snatch};
+use crate::api::{ArcIssue, ArcQueue, IssueState, Mylar, MylarSeries, Snatch};
 
 const HAVE: &[&str] = &["Downloaded", "Archived"];
 pub(crate) const SNATCHED: &str = "Snatched";
@@ -153,7 +153,7 @@ pub(crate) async fn resolve(
     }
 }
 
-pub(crate) fn match_series(index: &[Series], series: &str) -> Result<String> {
+pub(crate) fn match_series(index: &[MylarSeries], series: &str) -> Result<String> {
     let want = series.trim();
     if let Some(id) = index
         .iter()
@@ -162,7 +162,7 @@ pub(crate) fn match_series(index: &[Series], series: &str) -> Result<String> {
     {
         return Ok(id.to_owned());
     }
-    let hits: Vec<&Series> = index
+    let hits: Vec<&MylarSeries> = index
         .iter()
         .filter(|s| {
             s.name
@@ -389,8 +389,8 @@ mod tests {
             .mount(server);
     }
 
-    fn series(id: &str, name: &str) -> Series {
-        Series {
+    fn series(id: &str, name: &str) -> MylarSeries {
+        MylarSeries {
             id: Some(id.into()),
             name: Some(name.into()),
             total_issues: None,

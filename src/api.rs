@@ -16,7 +16,7 @@ pub(crate) struct Mylar {
 
 #[derive(Debug, Deserialize)]
 #[serde(crate = "plugin_toolkit::serde")]
-pub(crate) struct Series {
+pub(crate) struct MylarSeries {
     #[serde(default)]
     pub(crate) id: Option<String>,
     #[serde(default)]
@@ -114,7 +114,7 @@ pub(crate) struct IssueState {
 #[serde(crate = "plugin_toolkit::serde")]
 pub(crate) struct ComicIssues {
     #[serde(default)]
-    pub(crate) comic: Vec<Series>,
+    pub(crate) comic: Vec<MylarSeries>,
     #[serde(default)]
     pub(crate) issues: Vec<IssueState>,
     #[serde(default)]
@@ -341,7 +341,7 @@ impl Mylar {
         serde_json::from_value(json).map_err(|e| anyhow!("decode mylar {cmd}: {e}"))
     }
 
-    pub(crate) async fn index(&self) -> Result<Vec<Series>> {
+    pub(crate) async fn index(&self) -> Result<Vec<MylarSeries>> {
         self.api("getIndex", &[]).await
     }
 

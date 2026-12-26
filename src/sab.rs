@@ -38,15 +38,15 @@ pub(crate) struct HistorySlot {
 #[derive(Deserialize)]
 #[serde(crate = "plugin_toolkit::serde")]
 struct Reply {
-    history: Option<History>,
-    queue: Option<History>,
+    history: Option<SabHistory>,
+    queue: Option<SabHistory>,
     #[serde(default)]
     error: Option<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(crate = "plugin_toolkit::serde")]
-struct History {
+struct SabHistory {
     #[serde(default)]
     noofslots: usize,
     #[serde(default)]
@@ -72,7 +72,7 @@ impl Sab {
         &self.base
     }
 
-    async fn page(&self, mode: &str, start: usize) -> Result<History> {
+    async fn page(&self, mode: &str, start: usize) -> Result<SabHistory> {
         let start = start.to_string();
         let limit = PAGE.to_string();
         let query = [

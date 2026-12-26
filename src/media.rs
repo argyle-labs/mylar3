@@ -50,7 +50,7 @@ enum Locus {
         issue_id: String,
         comic_id: Option<String>,
     },
-    Series {
+    MylarSeries {
         comic_id: Option<String>,
         title: String,
     },
@@ -83,7 +83,7 @@ fn locate(identity: &MediaIdentity) -> Result<Locus, MediaError> {
             "name a series by a comicvine id or its title, or an issue by a {ISSUE_SOURCE} id"
         )));
     }
-    Ok(Locus::Series { comic_id, title })
+    Ok(Locus::MylarSeries { comic_id, title })
 }
 
 struct IssueRef<'a> {
@@ -195,7 +195,7 @@ async fn want(name: &str, m: &Mylar, req: &AddRequest) -> Result<RequestStatus, 
                 format!("issue {} marked Wanted, search requested", r.issue_id),
             ))
         }
-        Locus::Series { comic_id, title } => {
+        Locus::MylarSeries { comic_id, title } => {
             let index = m.index().await.map_err(other)?;
             match comic_id {
                 None => {
@@ -736,7 +736,7 @@ mod tests {
         );
         assert_eq!(
             locate(&named("Saga", vec![])).unwrap(),
-            Locus::Series {
+            Locus::MylarSeries {
                 comic_id: None,
                 title: "Saga".into()
             }
