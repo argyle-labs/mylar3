@@ -46,7 +46,7 @@ fn dispatch(req: HttpRequest) -> Result<HttpResponse, String> {
     let Some(server) = server else {
         return Err(format!("error sending request for url ({})", req.url));
     };
-    let request = Request {
+    let request = MockRequest {
         method: req.method,
         url,
         headers: req.headers,
@@ -82,11 +82,11 @@ fn dispatch(req: HttpRequest) -> Result<HttpResponse, String> {
 struct State {
     host: String,
     mocks: Vec<Mock>,
-    received: Vec<Request>,
+    received: Vec<MockRequest>,
 }
 
 #[derive(Clone)]
-pub(crate) struct Request {
+pub(crate) struct MockRequest {
     pub(crate) method: String,
     pub(crate) url: Url,
     pub(crate) headers: Vec<(String, String)>,
@@ -115,7 +115,7 @@ impl MockServer {
         format!("http://{}", self.0.lock().unwrap().host)
     }
 
-    pub(crate) fn received_requests(&self) -> Vec<Request> {
+    pub(crate) fn received_requests(&self) -> Vec<MockRequest> {
         self.0.lock().unwrap().received.clone()
     }
 }
@@ -128,7 +128,7 @@ pub(crate) enum Matcher {
 }
 
 impl Matcher {
-    fn matches(&self, r: &Request) -> bool {
+    fn matches(&self, r: &MockRequest) -> bool {
         match self {
             Self::Method(m) => r.method.eq_ignore_ascii_case(m),
             Self::Path(p) => r.url.path() == p,

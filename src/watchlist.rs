@@ -610,7 +610,7 @@ mod tests {
         add("m", &ids, run, WantBudget::new(o.limit, o.pace)).await
     }
 
-    fn cmds(reqs: &[crate::mock::Request]) -> Vec<String> {
+    fn cmds(reqs: &[crate::mock::MockRequest]) -> Vec<String> {
         reqs.iter()
             .filter_map(|r| {
                 r.url
