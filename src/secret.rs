@@ -1,6 +1,7 @@
+use plugin_toolkit::base64;
+
 const PREFIX: &str = "^~$z$";
 const SALT_LEN: usize = 8;
-const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 pub(crate) fn encode(secret: &str) -> Result<String, getrandom::Error> {
     let mut salt = [0u8; SALT_LEN];
@@ -9,7 +10,7 @@ pub(crate) fn encode(secret: &str) -> Result<String, getrandom::Error> {
 }
 
 pub(crate) fn decode(stored: &str) -> Option<String> {
-    let mut bytes = base64_decode(stored.strip_prefix(PREFIX)?)?;
+    let mut bytes = base64::base64_decode(stored.strip_prefix(PREFIX)?).ok()?;
     let len = bytes.len().checked_sub(SALT_LEN)?;
     bytes.truncate(len);
     String::from_utf8(bytes).ok()
@@ -18,52 +19,7 @@ pub(crate) fn decode(stored: &str) -> Option<String> {
 fn encode_with_salt(secret: &str, salt: [u8; SALT_LEN]) -> String {
     let mut bytes = secret.as_bytes().to_vec();
     bytes.extend_from_slice(&salt);
-    format!("{PREFIX}{}", base64_encode(&bytes))
-}
-
-pub(crate) fn base64_encode(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let n = chunk
-            .iter()
-            .enumerate()
-            .fold(0u32, |acc, (i, &b)| acc | u32::from(b) << (16 - 8 * i));
-        for i in 0..4 {
-            if i <= chunk.len() {
-                let sextet = usize::try_from((n >> (18 - 6 * i)) & 63).unwrap_or_default();
-                out.push(ALPHABET.get(sextet).map_or('=', |&b| char::from(b)));
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
-}
-
-fn base64_decode(s: &str) -> Option<Vec<u8>> {
-    if !s.len().is_multiple_of(4) {
-        return None;
-    }
-    let body = s
-        .strip_suffix("==")
-        .or_else(|| s.strip_suffix('='))
-        .unwrap_or(s);
-    let mut out = Vec::with_capacity(s.len() / 4 * 3);
-    let (mut acc, mut bits) = (0u32, 0u32);
-    for c in body.bytes() {
-        let v = u32::try_from(ALPHABET.iter().position(|&a| a == c)?).ok()?;
-        acc = (acc << 6) | v;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            let [low, ..] = (acc >> bits).to_le_bytes();
-            out.push(low);
-        }
-    }
-    if acc & ((1 << bits) - 1) != 0 {
-        return None;
-    }
-    Some(out)
+    format!("{PREFIX}{}", base64::base64_encode(&bytes))
 }
 
 #[cfg(test)]

@@ -302,7 +302,7 @@ impl Mylar {
         let Some((user, pass)) = &self.web_auth else {
             return Ok(req);
         };
-        let token = crate::secret::base64_encode(format!("{user}:{pass}").as_bytes());
+        let token = plugin_toolkit::base64::base64_encode(format!("{user}:{pass}").as_bytes());
         let value = format!("Basic {token}")
             .parse::<HeaderValue>()
             .map_err(|_| {

@@ -46,13 +46,6 @@ pub(crate) async fn logs(m: &Mylar, query: LogQuery<'_>) -> Result<LogsReport> {
     Ok(build(query, page, &ini.secrets()))
 }
 
-fn scrub_secrets(msg: &str, secrets: &[&str]) -> String {
-    secrets.iter().fold(msg.to_owned(), |out, s| {
-        out.replace(s, scrub::REDACTED)
-            .replace(&plugin_toolkit::url::encode(s), scrub::REDACTED)
-    })
-}
-
 pub(crate) fn build(query: LogQuery<'_>, page: LogPage, secrets: &[&str]) -> LogsReport {
     let LogQuery {
         name,
@@ -63,7 +56,7 @@ pub(crate) fn build(query: LogQuery<'_>, page: LogPage, secrets: &[&str]) -> Log
     let mut out = Vec::new();
     let mut bytes = 0;
     for (time, level, msg) in page.rows.into_iter().take(lines) {
-        let line = scrub_secrets(&format!("{time} {level} {msg}"), secrets);
+        let line = scrub::redact_values(&format!("{time} {level} {msg}"), secrets);
         bytes += serde_json::to_string(&line).map_or(line.len() * 6, |j| j.len()) + 1;
         if bytes > MAX_BYTES {
             break;
