@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use plugin_toolkit::media::{
     self, AddRequest, BlocklistRequest, ExternalId, IdSource, ImportRequest, MediaBackend,
-    MediaCapability, MediaError, MediaIdentity, MediaItem, MediaMutation, MediaType, MediaUnit,
-    QualityPolicy, ReleaseRef, RequestState, RequestStatus, ScanRequest, Scope, SeriesRef,
+    MediaCapability, MediaError, MediaIdentity, MediaItem, MediaMutation, MediaScanRequest,
+    MediaType, MediaUnit, QualityPolicy, ReleaseRef, RequestState, RequestStatus, Scope, SeriesRef,
     WantedSearchRequest,
 };
 use plugin_toolkit::prelude::*;
@@ -540,7 +540,7 @@ async fn search(name: &str, m: &Mylar, query: &str) -> Result<Vec<MediaItem>, Me
         .collect())
 }
 
-async fn scan(m: &Mylar, req: &ScanRequest) -> Result<MediaMutation, MediaError> {
+async fn scan(m: &Mylar, req: &MediaScanRequest) -> Result<MediaMutation, MediaError> {
     let comic_id = match &req.scope {
         Scope::Item(identity) => match volume_id(identity) {
             Some(id) => id,
@@ -612,7 +612,7 @@ impl MediaBackend for Mylar3Media {
         units(&connect().await?.1).await
     }
 
-    async fn scan(&self, req: &ScanRequest) -> Result<MediaMutation, MediaError> {
+    async fn scan(&self, req: &MediaScanRequest) -> Result<MediaMutation, MediaError> {
         scan(&connect().await?.1, req).await
     }
 
@@ -1014,7 +1014,7 @@ mod tests {
             saga(&server);
             text(&server, "refreshComic", "OK");
             let m = client(&server);
-            let mut req = ScanRequest {
+            let mut req = MediaScanRequest {
                 scope: Scope::Library("Saga".into()),
                 dry_run: true,
             };
