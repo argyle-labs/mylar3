@@ -242,7 +242,7 @@ impl Mylar {
         }
     }
 
-    async fn api_raw(&self, cmd: &str, params: &[(&str, &str)]) -> Result<ResponseBody> {
+    async fn api_raw(&self, cmd: &str, params: &[(&str, &str)]) -> Result<MylarResponseBody> {
         self.api_raw_within(cmd, params, None).await
     }
 
@@ -251,7 +251,7 @@ impl Mylar {
         cmd: &str,
         params: &[(&str, &str)],
         timeout: Option<Duration>,
-    ) -> Result<ResponseBody> {
+    ) -> Result<MylarResponseBody> {
         let what = format!("mylar {cmd}");
         let (status, body) = self.api_send(cmd, params, timeout).await?;
         self.success(&what, status, body)
@@ -262,7 +262,7 @@ impl Mylar {
         cmd: &str,
         params: &[(&str, &str)],
         timeout: Option<Duration>,
-    ) -> Result<(u16, ResponseBody)> {
+    ) -> Result<(u16, MylarResponseBody)> {
         let mut query = vec![("apikey", self.api_key.as_str()), ("cmd", cmd)];
         query.extend_from_slice(params);
         let url = format!("{}/api?{}", self.base, form_encode(&query));
@@ -274,7 +274,7 @@ impl Mylar {
         self.send(req, &what).await
     }
 
-    async fn send(&self, req: RequestBuilder, what: &str) -> Result<(u16, ResponseBody)> {
+    async fn send(&self, req: RequestBuilder, what: &str) -> Result<(u16, MylarResponseBody)> {
         let resp = req
             .header("accept", HeaderValue::from_static("application/json"))
             .send()
@@ -285,10 +285,15 @@ impl Mylar {
             .bytes()
             .await
             .map_err(|e| self.transport(what, &e.to_string()))?;
-        Ok((status, ResponseBody::from_bytes(&bytes)))
+        Ok((status, MylarResponseBody::from_bytes(&bytes)))
     }
 
-    fn success(&self, what: &str, status: u16, body: ResponseBody) -> Result<ResponseBody> {
+    fn success(
+        &self,
+        what: &str,
+        status: u16,
+        body: MylarResponseBody,
+    ) -> Result<MylarResponseBody> {
         if !(200..300).contains(&status) {
             bail!(
                 "{what}: HTTP {status}: {}",
@@ -320,10 +325,14 @@ impl Mylar {
         self.decode(cmd, body)
     }
 
-    fn decode<T: for<'de> Deserialize<'de>>(&self, cmd: &str, body: ResponseBody) -> Result<T> {
+    fn decode<T: for<'de> Deserialize<'de>>(
+        &self,
+        cmd: &str,
+        body: MylarResponseBody,
+    ) -> Result<T> {
         let json = match body {
-            ResponseBody::Json { json } => json,
-            ResponseBody::Text { text } => {
+            MylarResponseBody::Json { json } => json,
+            MylarResponseBody::Text { text } => {
                 bail!("mylar {cmd}: non-JSON reply: {}", clip(&self.redact(&text)))
             }
         };
@@ -369,8 +378,8 @@ impl Mylar {
             )
             .await?;
         let text = match body {
-            ResponseBody::Text { text } => text,
-            ResponseBody::Json { json } => {
+            MylarResponseBody::Text { text } => text,
+            MylarResponseBody::Json { json } => {
                 if let Some(msg) = json
                     .get("error")
                     .and_then(|e| e.get("message"))
@@ -408,7 +417,7 @@ impl Mylar {
 
     pub(crate) async fn add_comic(&self, comic_id: &str) -> Result<()> {
         match self.api_raw("addComic", &[("id", comic_id)]).await? {
-            ResponseBody::Json { json } => {
+            MylarResponseBody::Json { json } => {
                 if let Some(msg) = json
                     .get("error")
                     .and_then(|e| e.get("message"))
@@ -427,7 +436,7 @@ impl Mylar {
                     clip(&self.redact(&json.to_string()))
                 )
             }
-            ResponseBody::Text { text } => bail!(
+            MylarResponseBody::Text { text } => bail!(
                 "mylar addComic: unexpected reply: {}",
                 clip(&self.redact(&text))
             ),
@@ -444,7 +453,7 @@ impl Mylar {
 
     async fn api_ack(&self, cmd: &str, params: &[(&str, &str)]) -> Result<()> {
         match self.api_raw(cmd, params).await? {
-            ResponseBody::Json { json } => {
+            MylarResponseBody::Json { json } => {
                 if let Some(msg) = json
                     .get("error")
                     .and_then(|e| e.get("message"))
@@ -463,20 +472,20 @@ impl Mylar {
                 }
                 Ok(())
             }
-            ResponseBody::Text { text }
+            MylarResponseBody::Text { text }
                 if text.trim_start().to_ascii_lowercase().starts_with("error") =>
             {
                 bail!("mylar {cmd} refused: {}", clip(&self.redact(&text)))
             }
-            ResponseBody::Text { .. } => Ok(()),
+            MylarResponseBody::Text { .. } => Ok(()),
         }
     }
 
     pub(crate) async fn queue_issue(&self, issue_id: &str) -> Result<()> {
         let body = self.api_raw("queueIssue", &[("id", issue_id)]).await?;
         match body {
-            ResponseBody::Text { text } if text.trim() == "OK" => Ok(()),
-            ResponseBody::Json { json } => {
+            MylarResponseBody::Text { text } if text.trim() == "OK" => Ok(()),
+            MylarResponseBody::Json { json } => {
                 if let Some(msg) = json
                     .get("error")
                     .and_then(|e| e.get("message"))
@@ -489,7 +498,7 @@ impl Mylar {
                     clip(&self.redact(&json.to_string()))
                 )
             }
-            ResponseBody::Text { text } => bail!(
+            MylarResponseBody::Text { text } => bail!(
                 "mylar queueIssue: unexpected reply: {}",
                 clip(&self.redact(&text))
             ),
@@ -546,9 +555,9 @@ impl Mylar {
             return Err(basic_auth_required(&what));
         }
         match self.success(&what, status, body)? {
-            ResponseBody::Text { text } if text.trim().is_empty() => Ok(()),
-            ResponseBody::Text { .. } => Err(forms_login(&what)),
-            ResponseBody::Json { json } => bail!(
+            MylarResponseBody::Text { text } if text.trim().is_empty() => Ok(()),
+            MylarResponseBody::Text { .. } => Err(forms_login(&what)),
+            MylarResponseBody::Json { json } => bail!(
                 "{what}: unexpected reply: {}",
                 clip(&self.redact(&json.to_string()))
             ),
@@ -568,7 +577,7 @@ impl Mylar {
         }
         let body = self.success(what, status, body)?;
         match body {
-            ResponseBody::Json { json } => {
+            MylarResponseBody::Json { json } => {
                 let table: ConfigTable = serde_json::from_value(json)
                     .map_err(|e| anyhow!("decode mylar /getConfig: {e}"))?;
                 let mut ini = BTreeMap::new();
@@ -582,7 +591,7 @@ impl Mylar {
                 }
                 Ok(ConfigIni(ini))
             }
-            ResponseBody::Text { .. } => Err(forms_login(what)),
+            MylarResponseBody::Text { .. } => Err(forms_login(what)),
         }
     }
 
@@ -597,9 +606,9 @@ impl Mylar {
             return Ok(Vec::new());
         }
         match self.success(what, status, body)? {
-            ResponseBody::Json { json } => serde_json::from_value(json)
+            MylarResponseBody::Json { json } => serde_json::from_value(json)
                 .map_err(|e| anyhow!("decode mylar /blockProviders: {e}")),
-            ResponseBody::Text { .. } => Err(forms_login(what)),
+            MylarResponseBody::Text { .. } => Err(forms_login(what)),
         }
     }
 
@@ -623,7 +632,7 @@ impl Mylar {
             return Err(basic_auth_required(what));
         }
         match self.success(what, status, body)? {
-            ResponseBody::Json { json } => {
+            MylarResponseBody::Json { json } => {
                 let table: LogTable = serde_json::from_value(json)
                     .map_err(|e| anyhow!("decode mylar /getLog: {e}"))?;
                 Ok(LogPage {
@@ -635,7 +644,7 @@ impl Mylar {
                         .collect(),
                 })
             }
-            ResponseBody::Text { .. } => Err(forms_login(what)),
+            MylarResponseBody::Text { .. } => Err(forms_login(what)),
         }
     }
 
@@ -655,12 +664,12 @@ impl Mylar {
             .body(form_encode(&pairs));
         let (status, body) = self.send(self.web(req)?, what).await?;
         match self.success(what, status, body)? {
-            ResponseBody::Text { text } if text.trim().is_empty() => Ok(()),
-            ResponseBody::Text { text } => bail!(
+            MylarResponseBody::Text { text } if text.trim().is_empty() => Ok(()),
+            MylarResponseBody::Text { text } => bail!(
                 "mylar /configUpdate: unexpected reply: {}",
                 clip(&self.redact(&text))
             ),
-            ResponseBody::Json { json } => bail!(
+            MylarResponseBody::Json { json } => bail!(
                 "mylar /configUpdate: unexpected reply: {}",
                 clip(&self.redact(&json.to_string()))
             ),
@@ -700,12 +709,12 @@ impl Mylar {
     clippy::disallowed_types,
     reason = "Mylar replies with arbitrary JSON; each caller decodes it into a typed shape"
 )]
-enum ResponseBody {
+enum MylarResponseBody {
     Json { json: serde_json::Value },
     Text { text: String },
 }
 
-impl ResponseBody {
+impl MylarResponseBody {
     fn from_bytes(b: &[u8]) -> Self {
         match serde_json::from_slice(b) {
             Ok(json) if !b.is_empty() => Self::Json { json },

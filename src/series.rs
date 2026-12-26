@@ -1433,7 +1433,7 @@ mod tests {
     }
 
     fn annuals_queued(server: &MockServer) -> Vec<(String, String, String)> {
-        let param = |r: &crate::mock::Request, k: &str| {
+        let param = |r: &crate::mock::MockRequest, k: &str| {
             r.url
                 .query_pairs()
                 .find(|(n, _)| n == k)
