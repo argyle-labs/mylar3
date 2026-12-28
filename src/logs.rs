@@ -8,7 +8,7 @@ pub(crate) const MAX_LINES: usize = 2500;
 pub(crate) const MAX_BYTES: usize = 7 * 1024 * 1024;
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub struct LogsReport {
     pub(crate) name: String,
     pub(crate) grep: Option<String>,

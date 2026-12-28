@@ -39,7 +39,6 @@ pub(crate) async fn connect(name: &str) -> Result<Mylar> {
 pub(crate) const DEFAULT_STUCK_HOURS: u32 = 24;
 
 #[orca_struct(args)]
-#[derive(Debug)]
 pub struct Mylar3StatusArgs {
     #[orca(description = "Registered mylar3 endpoint name.")]
     #[arg(long)]
@@ -73,7 +72,6 @@ async fn mylar3_status(args: Mylar3StatusArgs, _ctx: &ToolCtx) -> Result<StatusR
 }
 
 #[orca_struct(args)]
-#[derive(Debug)]
 pub struct ReconcileArgs {
     #[orca(description = "Registered mylar3 endpoint name.")]
     #[arg(long)]
@@ -109,7 +107,6 @@ async fn mylar3_snatched_reconcile(args: ReconcileArgs, _ctx: &ToolCtx) -> Resul
 }
 
 #[orca_struct(args)]
-#[derive(Debug)]
 pub struct Mylar3LogsArgs {
     #[orca(description = "Registered mylar3 endpoint name.")]
     #[arg(long)]
@@ -154,7 +151,6 @@ async fn mylar3_logs(args: Mylar3LogsArgs, _ctx: &ToolCtx) -> Result<LogsReport>
 }
 
 #[orca_struct(args)]
-#[derive(Debug)]
 pub struct ConfigureArgs {
     #[orca(description = "Registered mylar3 endpoint name.")]
     #[arg(long)]
@@ -319,7 +315,6 @@ fn torrent_client(
 }
 
 #[orca_struct(args)]
-#[derive(Debug)]
 pub struct BacklogArgs {
     #[orca(description = "Registered mylar3 endpoint name.")]
     #[arg(long)]

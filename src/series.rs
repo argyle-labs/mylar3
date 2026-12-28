@@ -19,14 +19,14 @@ const NO_ID: &str = "Mylar returned this issue without an IssueID; refresh the s
 const NO_NUMBER: &str = "Mylar returned this annual without a number, which its annual queue needs; refresh the series in Mylar";
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(crate) struct IssueStatusCount {
     pub(crate) status: String,
     pub(crate) count: usize,
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(crate) struct MissingIssue {
     pub(crate) issue_id: Option<String>,
     pub(crate) issue_number: Option<String>,
@@ -34,7 +34,7 @@ pub(crate) struct MissingIssue {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Default, PartialEq, Eq)]
 pub(crate) struct Gaps {
     #[orca(description = "Runs of whole numbers with no issue row, at most `MAX_GAP_RANGES`.")]
     pub(crate) ranges: Vec<NumberRange>,
@@ -50,7 +50,7 @@ pub(crate) struct Gaps {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Default, PartialEq, Eq)]
 pub(crate) struct AnnualAudit {
     pub(crate) total_annuals: usize,
     pub(crate) by_status: Vec<IssueStatusCount>,
@@ -65,7 +65,7 @@ pub(crate) struct AnnualAudit {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(crate) struct ComicSeriesAudit {
     pub(crate) comic_id: String,
     pub(crate) series: Option<String>,
@@ -96,7 +96,7 @@ pub(crate) struct ComicSeriesAudit {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(crate) struct SeriesError {
     pub(crate) comic_id: String,
     pub(crate) series: Option<String>,
@@ -104,7 +104,7 @@ pub(crate) struct SeriesError {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(crate) struct AuditReport {
     pub(crate) name: String,
     pub(crate) series_checked: usize,
@@ -133,7 +133,7 @@ pub(crate) struct AuditReport {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(crate) struct UnrangedIssue {
     pub(crate) comic_id: String,
     pub(crate) series: Option<String>,
@@ -142,7 +142,7 @@ pub(crate) struct UnrangedIssue {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(crate) struct WantRow {
     pub(crate) comic_id: String,
     pub(crate) series: Option<String>,
@@ -156,7 +156,7 @@ pub(crate) struct WantRow {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(crate) struct WantReport {
     pub(crate) name: String,
     pub(crate) dry_run: bool,

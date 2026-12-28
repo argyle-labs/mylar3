@@ -10,7 +10,7 @@ use crate::api::{ComicIssues, FoundComic, IssueState, Mylar, Scalar};
 use crate::issues::{self, IssueInclude};
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(crate) struct Candidate {
     #[orca(description = "ComicVine volume id, which Mylar uses as the series' ComicID.")]
     pub(crate) comic_id: String,
@@ -21,7 +21,7 @@ pub(crate) struct Candidate {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(crate) struct SearchReport {
     pub(crate) name: String,
     pub(crate) query: String,
@@ -29,7 +29,7 @@ pub(crate) struct SearchReport {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(crate) struct QueuedIssue {
     pub(crate) issue_id: String,
     pub(crate) issue_number: Option<String>,
@@ -40,7 +40,7 @@ pub(crate) struct QueuedIssue {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(crate) struct AddRow {
     pub(crate) comic_id: String,
     #[serde(flatten)]
@@ -77,7 +77,7 @@ pub(crate) struct AddRow {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Copy, PartialEq, Eq)]
 pub(crate) struct Listing {
     #[orca(
         description = "Already on the watchlist, so not added again; `want` still queues its unowned issues."
@@ -87,7 +87,7 @@ pub(crate) struct Listing {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(crate) struct AddReport {
     pub(crate) name: String,
     pub(crate) dry_run: bool,

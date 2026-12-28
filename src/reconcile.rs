@@ -19,7 +19,7 @@ pub(crate) const DEFAULT_MISSING_AFTER_DAYS: u32 = 14;
 const CANDIDATES: usize = 3;
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(crate) struct SabEntry {
     pub(crate) nzo_id: Option<String>,
     pub(crate) name: Option<String>,
@@ -32,7 +32,7 @@ pub(crate) struct SabEntry {
 
 #[orca_struct]
 #[orca(rename_all = "snake_case")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Copy, PartialEq, Eq)]
 pub(crate) enum GrabClass {
     SabCompleted,
     SabFailed,
@@ -43,7 +43,7 @@ pub(crate) enum GrabClass {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(crate) struct ReconciledSnatch {
     pub(crate) issue_id: String,
     pub(crate) comic_id: Option<String>,
@@ -74,7 +74,7 @@ pub(crate) struct ReconciledSnatch {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(PartialEq, Eq, Default)]
 pub(crate) struct ReconcileSummary {
     pub(crate) total: usize,
     pub(crate) sab_completed: usize,
@@ -86,7 +86,7 @@ pub(crate) struct ReconcileSummary {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub struct ReconcileReport {
     pub(crate) name: String,
     pub(crate) threshold_hours: u32,
@@ -201,7 +201,7 @@ fn every_stuck(
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(crate) struct ResolvedGrab {
     pub(crate) issue_id: String,
     pub(crate) comic: String,
@@ -223,7 +223,7 @@ pub(crate) struct ResolvedGrab {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(crate) struct ResolveReport {
     pub(crate) name: String,
     pub(crate) threshold_hours: u32,

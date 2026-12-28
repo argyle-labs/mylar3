@@ -34,7 +34,7 @@ const STUCK_SAMPLE: usize = 10;
 pub(crate) const MAX_SERIES_LOOKUPS: usize = 50;
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(crate) struct RetentionCheck {
     #[orca(description = "Days Mylar sends as newznab `maxage`; indexers drop older posts.")]
     pub(crate) usenet_retention_days: Option<i64>,
@@ -55,7 +55,7 @@ pub(crate) struct RetentionCheck {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(crate) struct PostProcessingCheck {
     #[orca(description = "`sabnzbd`, `nzbget`, `blackhole`, `none`, or Mylar's raw value.")]
     pub(crate) nzb_downloader: Option<String>,
@@ -75,7 +75,7 @@ pub(crate) struct PostProcessingCheck {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(crate) struct StuckIssue {
     pub(crate) comic: String,
     pub(crate) issue: String,
@@ -85,7 +85,7 @@ pub(crate) struct StuckIssue {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(crate) struct StuckSnatched {
     pub(crate) threshold_hours: u32,
     #[orca(
@@ -99,7 +99,7 @@ pub(crate) struct StuckSnatched {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(crate) struct SearchCheck {
     #[orca(description = "Minutes between provider hits.")]
     pub(crate) search_delay_minutes: Option<i64>,
@@ -108,7 +108,7 @@ pub(crate) struct SearchCheck {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(crate) struct TorrentCheck {
     pub(crate) torrents_enabled: Option<bool>,
     pub(crate) torrent_search_enabled: Option<bool>,
@@ -122,7 +122,7 @@ pub(crate) struct TorrentCheck {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(crate) struct ProviderBlock {
     pub(crate) provider: String,
     pub(crate) resume: String,
@@ -130,7 +130,7 @@ pub(crate) struct ProviderBlock {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub struct StatusReport {
     pub(crate) name: String,
     pub(crate) series: usize,
@@ -159,7 +159,7 @@ pub struct StatusReport {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(crate) struct ComicAuditSummary {
     #[orca(description = "Series with an issue `media.unit.want` can queue.")]
     pub(crate) wantable_series: usize,
