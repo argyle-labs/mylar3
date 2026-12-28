@@ -14,8 +14,7 @@ pub(crate) struct Sab {
     api_key: String,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(crate = "plugin_toolkit::serde")]
+#[orca_struct(verbatim, deserialize_only, no_schema, default)]
 pub(crate) struct HistorySlot {
     #[serde(default)]
     pub(crate) nzo_id: Option<String>,
@@ -35,8 +34,7 @@ pub(crate) struct HistorySlot {
     pub(crate) completed: Option<i64>,
 }
 
-#[derive(Deserialize)]
-#[serde(crate = "plugin_toolkit::serde")]
+#[orca_struct(verbatim, deserialize_only, no_schema)]
 struct Reply {
     history: Option<SabHistory>,
     queue: Option<SabHistory>,
@@ -44,8 +42,7 @@ struct Reply {
     error: Option<String>,
 }
 
-#[derive(Deserialize)]
-#[serde(crate = "plugin_toolkit::serde")]
+#[orca_struct(verbatim, deserialize_only, no_schema)]
 struct SabHistory {
     #[serde(default)]
     noofslots: usize,
