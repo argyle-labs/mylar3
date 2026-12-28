@@ -33,8 +33,7 @@ const KEYS: &[&str] = &[
 const STUCK_SAMPLE: usize = 10;
 pub(crate) const MAX_SERIES_LOOKUPS: usize = 50;
 
-#[orca_struct]
-#[derive(PartialEq, Eq)]
+#[orca_struct(eq)]
 pub(crate) struct RetentionCheck {
     #[orca(description = "Days Mylar sends as newznab `maxage`; indexers drop older posts.")]
     pub(crate) usenet_retention_days: Option<i64>,
@@ -54,8 +53,7 @@ pub(crate) struct RetentionCheck {
     pub(crate) covering_days: Option<i64>,
 }
 
-#[orca_struct]
-#[derive(PartialEq, Eq)]
+#[orca_struct(eq)]
 pub(crate) struct PostProcessingCheck {
     #[orca(description = "`sabnzbd`, `nzbget`, `blackhole`, `none`, or Mylar's raw value.")]
     pub(crate) nzb_downloader: Option<String>,
@@ -74,8 +72,7 @@ pub(crate) struct PostProcessingCheck {
     pub(crate) check_folder: Option<String>,
 }
 
-#[orca_struct]
-#[derive(PartialEq, Eq)]
+#[orca_struct(eq)]
 pub(crate) struct StuckIssue {
     pub(crate) comic: String,
     pub(crate) issue: String,
@@ -84,8 +81,7 @@ pub(crate) struct StuckIssue {
     pub(crate) provider: Option<String>,
 }
 
-#[orca_struct]
-#[derive(PartialEq, Eq)]
+#[orca_struct(eq)]
 pub(crate) struct StuckSnatched {
     pub(crate) threshold_hours: u32,
     #[orca(
@@ -98,8 +94,7 @@ pub(crate) struct StuckSnatched {
     pub(crate) sample: Vec<StuckIssue>,
 }
 
-#[orca_struct]
-#[derive(PartialEq, Eq)]
+#[orca_struct(eq)]
 pub(crate) struct SearchCheck {
     #[orca(description = "Minutes between provider hits.")]
     pub(crate) search_delay_minutes: Option<i64>,
@@ -107,8 +102,7 @@ pub(crate) struct SearchCheck {
     pub(crate) search_delay_valid: Option<bool>,
 }
 
-#[orca_struct]
-#[derive(PartialEq, Eq)]
+#[orca_struct(eq)]
 pub(crate) struct TorrentCheck {
     pub(crate) torrents_enabled: Option<bool>,
     pub(crate) torrent_search_enabled: Option<bool>,
@@ -121,16 +115,14 @@ pub(crate) struct TorrentCheck {
     pub(crate) drift: Option<bool>,
 }
 
-#[orca_struct]
-#[derive(PartialEq, Eq)]
+#[orca_struct(eq)]
 pub(crate) struct ProviderBlock {
     pub(crate) provider: String,
     pub(crate) resume: String,
     pub(crate) reason: Option<String>,
 }
 
-#[orca_struct]
-#[derive(PartialEq, Eq)]
+#[orca_struct(eq)]
 pub struct StatusReport {
     pub(crate) name: String,
     pub(crate) series: usize,
@@ -158,8 +150,7 @@ pub struct StatusReport {
     pub(crate) healthy: bool,
 }
 
-#[orca_struct]
-#[derive(PartialEq, Eq)]
+#[orca_struct(eq)]
 pub(crate) struct ComicAuditSummary {
     #[orca(description = "Series with an issue `media.unit.want` can queue.")]
     pub(crate) wantable_series: usize,

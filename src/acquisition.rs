@@ -478,9 +478,8 @@ pub(crate) struct ClientDiff {
     pub(crate) ignored: Vec<String>,
 }
 
-#[orca_struct]
+#[orca_struct(eq)]
 #[orca(description = "[`ClientDiff::report`]'s output, secret values withheld.")]
-#[derive(PartialEq, Eq)]
 pub(crate) struct ClientReport {
     #[orca(description = "Changes that set a value.")]
     pub(crate) changes: Vec<SettingChange>,
