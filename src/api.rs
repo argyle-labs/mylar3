@@ -14,8 +14,7 @@ pub(crate) struct Mylar {
     web_auth: Option<(String, String)>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(crate = "plugin_toolkit::serde")]
+#[orca_struct(verbatim, deserialize_only, no_schema)]
 pub(crate) struct MylarSeries {
     #[serde(default)]
     pub(crate) id: Option<String>,
@@ -25,8 +24,8 @@ pub(crate) struct MylarSeries {
     pub(crate) total_issues: Option<usize>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(crate = "plugin_toolkit::serde", untagged)]
+#[orca_struct(verbatim, deserialize_only, no_schema)]
+#[serde(untagged)]
 pub(crate) enum Scalar {
     Text(String),
     Number(serde_json::Number),
@@ -43,8 +42,7 @@ fn lenient_count<'de, D: plugin_toolkit::serde::Deserializer<'de>>(
     })
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(crate = "plugin_toolkit::serde")]
+#[orca_struct(verbatim, deserialize_only, no_schema)]
 pub(crate) struct WantedIssue {
     #[serde(rename = "ComicName", default)]
     pub(crate) comic_name: Option<String>,
@@ -60,8 +58,7 @@ pub(crate) struct WantedIssue {
     pub(crate) issue_id: Option<String>,
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(crate = "plugin_toolkit::serde")]
+#[orca_struct(verbatim, deserialize_only, no_schema, default)]
 pub(crate) struct Wanted {
     #[serde(default)]
     pub(crate) issues: Vec<WantedIssue>,
@@ -69,8 +66,7 @@ pub(crate) struct Wanted {
     pub(crate) annuals: Vec<WantedIssue>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(crate = "plugin_toolkit::serde")]
+#[orca_struct(verbatim, deserialize_only, no_schema)]
 pub(crate) struct BlockedProvider {
     pub(crate) provider: String,
     pub(crate) resume: String,
@@ -78,8 +74,7 @@ pub(crate) struct BlockedProvider {
     pub(crate) reason: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(crate = "plugin_toolkit::serde")]
+#[orca_struct(verbatim, deserialize_only, no_schema)]
 pub(crate) struct Snatch {
     #[serde(rename = "IssueID", default)]
     pub(crate) issue_id: Option<String>,
@@ -99,8 +94,7 @@ pub(crate) struct Snatch {
     pub(crate) comic_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(crate = "plugin_toolkit::serde")]
+#[orca_struct(verbatim, deserialize_only, no_schema)]
 pub(crate) struct IssueState {
     #[serde(default)]
     pub(crate) id: Option<String>,
@@ -110,8 +104,7 @@ pub(crate) struct IssueState {
     pub(crate) status: Option<String>,
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(crate = "plugin_toolkit::serde")]
+#[orca_struct(verbatim, deserialize_only, no_schema, default)]
 pub(crate) struct ComicIssues {
     #[serde(default)]
     pub(crate) comic: Vec<MylarSeries>,
@@ -121,8 +114,7 @@ pub(crate) struct ComicIssues {
     pub(crate) annuals: Vec<IssueState>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(crate = "plugin_toolkit::serde")]
+#[orca_struct(verbatim, deserialize_only, no_schema)]
 pub(crate) struct ArcIssue {
     #[serde(rename = "StoryArc", default)]
     pub(crate) story_arc: Option<String>,
@@ -134,8 +126,7 @@ pub(crate) struct ArcIssue {
     pub(crate) issue_date: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(crate = "plugin_toolkit::serde")]
+#[orca_struct(verbatim, deserialize_only, no_schema)]
 pub(crate) struct FoundComic {
     #[serde(default)]
     pub(crate) comicid: Option<Scalar>,
@@ -151,30 +142,26 @@ pub(crate) struct FoundComic {
 
 pub(crate) const FIND_COMIC_TIMEOUT: Duration = Duration::from_mins(3);
 
-#[derive(Deserialize)]
-#[serde(crate = "plugin_toolkit::serde")]
+#[orca_struct(verbatim, deserialize_only, no_schema)]
 struct Envelope<T> {
     success: Option<bool>,
     data: Option<T>,
     error: Option<ApiError>,
 }
 
-#[derive(Deserialize)]
-#[serde(crate = "plugin_toolkit::serde")]
+#[orca_struct(verbatim, deserialize_only, no_schema)]
 struct ApiError {
     #[serde(default)]
     message: String,
 }
 
-#[derive(Deserialize)]
-#[serde(crate = "plugin_toolkit::serde")]
+#[orca_struct(verbatim, deserialize_only, no_schema)]
 struct ConfigTable {
     #[serde(rename = "aaData")]
     rows: Vec<(String, String)>,
 }
 
-#[derive(Deserialize)]
-#[serde(crate = "plugin_toolkit::serde")]
+#[orca_struct(verbatim, deserialize_only, no_schema)]
 struct LogTable {
     #[serde(rename = "iTotalDisplayRecords", default)]
     matched: usize,
