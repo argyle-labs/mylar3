@@ -4,7 +4,6 @@ use plugin_toolkit::plugin::Plugin;
 
 fn main() -> plugin_toolkit::anyhow::Result<()> {
     Plugin::named("mylar3")
-        .version(env!("CARGO_PKG_VERSION"))
         .service(Mylar3Backend::new("mylar3"))
         .media(Mylar3Media)
         .tools(["mylar3."])
