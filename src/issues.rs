@@ -22,7 +22,7 @@ pub(crate) fn wantable(status: Option<&str>, include: IssueInclude) -> bool {
 
 const MAYBE_APPLIED: &str = "the write may already have been applied; check status before retrying";
 
-#[orca_struct(eq)]
+#[orca::object(eq)]
 pub(crate) struct QueueReport {
     pub(crate) name: String,
     pub(crate) issue_id: String,
@@ -39,7 +39,7 @@ pub(crate) struct QueueReport {
     pub(crate) search_requested: bool,
 }
 
-#[orca_struct(eq)]
+#[orca::object(eq)]
 pub(crate) struct FailReport {
     pub(crate) name: String,
     pub(crate) issue_id: String,

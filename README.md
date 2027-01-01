@@ -75,22 +75,20 @@ orca drives this plugin through the generic `service.*` surface:
 orca service.deploy mylar3      # render + launch on any supported runtime
 orca service.status mylar3      # health + rich diagnostics (typed payload)
 orca service.backup mylar3      # location-agnostic backup (tar; PBS on Proxmox)
-orca service.configure mylar3   # refuses; settings go through mylar3.configure
+orca service.configure mylar3   # applies the JSON settings below
 ```
 
-plus detect + remediate tools against a registered endpoint (`mylar3.create`):
-
-```sh
-orca mylar3.status --name comics                      # findings: retention, post-processing, stuck grabs, torrents, blocked providers
-orca mylar3.configure --name comics --dry-run         # previews the settings drift it would fix
-orca mylar3.configure --name comics --usenet-retention 6000
-orca mylar3.configure --name comics --failed-download-handling true --failed-auto true
-orca mylar3.snatched.reconcile --name comics
-orca mylar3.backlog.process --name comics --folder /downloads/completed/comics
-```
+Instances come from orca's instances resource: config `base_url` and optional
+`web_username`; secret refs `api_key` and `web_password`. `service.configure`
+takes `{"usenet_retention": 6000, "failed_download_handling": true,
+"failed_auto": true, "torrent": {"client": "qbittorrent", "url": "...",
+"username": "...", "password_secret": "op://orca/mylar3/torrent"}}`. Stuck
+Snatched grabs, matched against SABnzbd's history, surface as
+`mylar3.stuck_grab` diagnostics findings. `mylar3.logs --name comics` tails the
+web log table.
 
 Acquisition runs through orca's generic `media.*` surface, which mylar3 serves
-as the `comics` acquirer (first enabled endpoint). A series is named by its
+as the `comics` acquirer (first enabled instance). A series is named by its
 ComicVine volume id (`comicvine:<id>`) or watchlist title; one issue by
 `comicvine_issue:<IssueID>`, plus `comicvine:<id>` for an annual:
 
@@ -106,12 +104,12 @@ orca media.series.audit --media-type comics
 orca media.library.scan --media-type comics --library Saga                # refresh from ComicVine
 ```
 
-Mylar has no per-setting write: `mylar3.configure` submits the web
+Mylar has no per-setting write: `service.configure` submits the web
 settings form with every checkbox and newznab/torznab provider re-posted at its
 current value. It refuses when this Mylar's form does not match the one it
 knows (missing checkboxes or keys v0.11.0 does not define, `minimal_ini` not
 False), fails if the settings changed since the plan, and fails, listing what
-moved, if anything besides the planned changes moved on write. Without `--usenet-retention` it only
+moved, if anything besides the planned changes moved on write. Without `usenet_retention` it only
 raises retention, to the larger of 6000 and the days back to the oldest Wanted
 issue, and turns `failed_download_handling` on unless
 `--failed-download-handling false` is given. `backlog.process` queues Mylar's post-processor

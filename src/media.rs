@@ -1,5 +1,4 @@
 use std::collections::BTreeSet;
-use std::time::Duration;
 
 use plugin_toolkit::media::{
     self, AddRequest, BlocklistRequest, ExternalId, IdSource, ImportRequest, MediaBackend,
@@ -11,17 +10,16 @@ use plugin_toolkit::prelude::*;
 use plugin_toolkit::time::Deadline;
 
 use crate::api::{IssueState, Mylar};
+use crate::instance;
 use crate::issues::{self, IssueInclude, Resolved};
 use crate::reconcile;
 use crate::remediate;
 use crate::series;
-use crate::tools;
 use crate::watchlist;
 
 const NAME: &str = "mylar3";
 const ISSUE_SOURCE: &str = "comicvine_issue";
 const WANT_LIMIT: usize = 50;
-const WANT_PACE_MS: u64 = 2000;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Mylar3Media;
@@ -31,17 +29,9 @@ fn other(e: impl std::fmt::Display) -> MediaError {
 }
 
 async fn connect() -> Result<(String, Mylar), MediaError> {
-    let rows = tools::endpoint_db::list()
-        .map_err(|e| MediaError::Transport(format!("read endpoints: {e}")))?;
-    let ep = rows
-        .into_iter()
-        .filter(|r| r.enabled)
-        .min_by(|a, b| a.name.cmp(&b.name))
-        .ok_or_else(|| MediaError::NotFound("no enabled mylar3 endpoint".into()))?;
-    let m = tools::connect(&ep.name)
-        .await
-        .map_err(|e| MediaError::Transport(format!("{e:#}")))?;
-    Ok((ep.name, m))
+    instance::first()
+        .map_err(|e| MediaError::Transport(format!("{e:#}")))?
+        .ok_or_else(|| MediaError::NotFound("no enabled mylar3 instance".into()))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -170,7 +160,7 @@ async fn resolve_issue(
 
 fn want_budget() -> Result<media::Budget, MediaError> {
     let policy = media::SearchPolicy {
-        request_pace_ms: WANT_PACE_MS,
+        request_pace: media::RequestPace::Gentle,
         ..media::SearchPolicy::default()
     };
     media::Budget::new(WANT_LIMIT, &policy).map_err(other)
@@ -277,10 +267,7 @@ async fn add_series(
             max_new: 1,
             deadline: &deadline,
         },
-        watchlist::WantBudget::new(
-            WANT_LIMIT,
-            Duration::from_millis(WANT_PACE_MS).max(media::MIN_REQUEST_PACE),
-        ),
+        watchlist::WantBudget::new(WANT_LIMIT, media::RequestPace::Gentle.duration()),
     )
     .await
     .map_err(other)?;
@@ -430,7 +417,7 @@ async fn import_trigger(
         name,
         m,
         reconcile::ResolveOptions {
-            stuck_hours: tools::DEFAULT_STUCK_HOURS,
+            stuck_hours: instance::DEFAULT_STUCK_HOURS,
             include_missing: false,
             missing_after_days: reconcile::DEFAULT_MISSING_AFTER_DAYS,
             execute,
@@ -447,7 +434,8 @@ async fn import_trigger(
     let mut errors = Vec::new();
     let mut processed = 0;
     for folder in &folders {
-        match remediate::process_backlog(name, m, folder, tools::DEFAULT_STUCK_HOURS, execute).await
+        match remediate::process_backlog(name, m, folder, instance::DEFAULT_STUCK_HOURS, execute)
+            .await
         {
             Ok(_) => processed += 1,
             Err(e) => errors.push(format!("{folder}: {e:#}")),
@@ -569,7 +557,7 @@ async fn scan(m: &Mylar, req: &MediaScanRequest) -> Result<MediaMutation, MediaE
     })
 }
 
-#[orca_async]
+#[plugin_toolkit::prelude::orca::seam]
 impl MediaBackend for Mylar3Media {
     fn name(&self) -> &str {
         NAME
@@ -647,6 +635,7 @@ mod tests {
     use crate::mock::matchers::{method, path, query_param};
     use crate::mock::{Mock, MockServer, ResponseTemplate};
     use plugin_toolkit::serde_json::json;
+    use std::time::Duration;
     use plugin_toolkit::time::Timestamp;
 
     use crate::mock::{mount_api as api, mylar as client};

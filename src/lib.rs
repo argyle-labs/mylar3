@@ -1,6 +1,7 @@
 mod acquisition;
 mod api;
 mod definitions;
+pub mod instance;
 mod issues;
 mod logs;
 mod media;
@@ -9,14 +10,20 @@ mod remediate;
 mod sab;
 mod secret;
 mod series;
+mod settings;
 mod status;
-pub mod tools;
+mod tool;
 mod watchlist;
 
 #[cfg(test)]
 mod mock;
 
 pub use media::Mylar3Media;
+
+use plugin_toolkit::contract::diagnostics::{
+    DiagnoseArgs, DiagnosticsProvider, Finding, FindingKind,
+};
+use plugin_toolkit::contract::BoxFuture as DiagFuture;
 
 use plugin_toolkit::service::{
     BoxFuture, Routes, Runtime, ServiceBackend, ServiceCapability, ServiceError, ServiceStatus,
@@ -73,15 +80,38 @@ impl ServiceBackend for Mylar3Backend {
 
     fn configure<'a>(
         &'a self,
-        _instance: &'a str,
+        instance: &'a str,
         _routes: &'a Routes,
-        _config: &'a str,
+        config: &'a str,
     ) -> BoxFuture<'a, Result<(), ServiceError>> {
         Box::pin(async move {
-            Err(ServiceError::Other(
-                "mylar3 settings are planned by `mylar3.configure` (admin, dry run by default)"
-                    .into(),
-            ))
+            let wanted = settings::Settings::parse(config)
+                .map_err(|e| ServiceError::Other(format!("{e:#}")))?;
+            let torrent = wanted
+                .torrent
+                .as_ref()
+                .map(|t| {
+                    settings::download_client(t, |r| {
+                        plugin_toolkit::secrets::get_required(r).map(|s| s.expose_secret().clone())
+                    })
+                })
+                .transpose()
+                .map_err(|e| ServiceError::Other(format!("{e:#}")))?;
+            let m =
+                instance::connect(instance).map_err(|e| ServiceError::Other(format!("{e:#}")))?;
+            remediate::configure(
+                instance,
+                &m,
+                remediate::ConfigureRequest {
+                    usenet_retention: wanted.usenet_retention,
+                    torrent: torrent.as_ref(),
+                    toggles: &wanted.toggles(),
+                    execute: true,
+                },
+            )
+            .await
+            .map(drop)
+            .map_err(|e| ServiceError::Transport(format!("{e:#}")))
         })
     }
 
@@ -91,10 +121,9 @@ impl ServiceBackend for Mylar3Backend {
         _routes: &'a Routes,
     ) -> BoxFuture<'a, Result<ServiceStatus, ServiceError>> {
         Box::pin(async move {
-            let m = tools::connect(instance)
-                .await
-                .map_err(|e| ServiceError::Other(format!("{e:#}")))?;
-            let s = status::status(instance, &m, tools::DEFAULT_STUCK_HOURS, false)
+            let m =
+                instance::connect(instance).map_err(|e| ServiceError::Other(format!("{e:#}")))?;
+            let s = status::status(instance, &m, instance::DEFAULT_STUCK_HOURS, false)
                 .await
                 .map_err(|e| ServiceError::Transport(format!("{e:#}")))?;
             let mut detail = s.findings.join("; ");
@@ -117,6 +146,41 @@ impl ServiceBackend for Mylar3Backend {
                 detail,
                 ..Default::default()
             })
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Mylar3Diagnostics;
+
+const STUCK_GRAB: &str = "mylar3.stuck_grab";
+
+impl DiagnosticsProvider for Mylar3Diagnostics {
+    fn name(&self) -> &str {
+        "mylar3"
+    }
+
+    fn kinds(&self) -> Vec<FindingKind> {
+        vec![STUCK_GRAB.into()]
+    }
+
+    fn diagnose(
+        &self,
+        _args: DiagnoseArgs,
+    ) -> DiagFuture<'_, plugin_toolkit::anyhow::Result<Vec<Finding>>> {
+        Box::pin(async move {
+            let Some((name, m)) = instance::first()? else {
+                return Ok(Vec::new());
+            };
+            let report = reconcile::reconcile(
+                &name,
+                &m,
+                instance::DEFAULT_STUCK_HOURS,
+                0,
+                reconcile::MAX_LIMIT,
+            )
+            .await?;
+            Ok(report.findings())
         })
     }
 }

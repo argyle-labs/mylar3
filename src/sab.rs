@@ -14,39 +14,39 @@ pub(crate) struct Sab {
     api_key: String,
 }
 
-#[orca_struct(verbatim, deserialize_only, no_schema, default)]
+#[orca::object(verbatim, deserialize_only, no_schema, default)]
 pub(crate) struct HistorySlot {
-    #[serde(default)]
+    #[orca(default)]
     pub(crate) nzo_id: Option<String>,
-    #[serde(default)]
+    #[orca(default)]
     pub(crate) name: Option<String>,
-    #[serde(default, alias = "filename")]
+    #[orca(default, alias = "filename")]
     pub(crate) nzb_name: Option<String>,
-    #[serde(default)]
+    #[orca(default)]
     pub(crate) status: Option<String>,
-    #[serde(default)]
+    #[orca(default)]
     pub(crate) fail_message: Option<String>,
-    #[serde(default)]
+    #[orca(default)]
     pub(crate) storage: Option<String>,
-    #[serde(default, alias = "cat")]
+    #[orca(default, alias = "cat")]
     pub(crate) category: Option<String>,
-    #[serde(default)]
+    #[orca(default)]
     pub(crate) completed: Option<i64>,
 }
 
-#[orca_struct(verbatim, deserialize_only, no_schema)]
+#[orca::object(verbatim, deserialize_only, no_schema)]
 struct Reply {
     history: Option<SabHistory>,
     queue: Option<SabHistory>,
-    #[serde(default)]
+    #[orca(default)]
     error: Option<String>,
 }
 
-#[orca_struct(verbatim, deserialize_only, no_schema)]
+#[orca::object(verbatim, deserialize_only, no_schema)]
 struct SabHistory {
-    #[serde(default)]
+    #[orca(default)]
     noofslots: usize,
-    #[serde(default)]
+    #[orca(default)]
     slots: Vec<HistorySlot>,
 }
 

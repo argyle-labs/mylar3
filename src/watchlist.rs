@@ -9,7 +9,7 @@ use plugin_toolkit::time::{self, Deadline, Polled, Probe};
 use crate::api::{ComicIssues, FoundComic, IssueState, Mylar, Scalar};
 use crate::issues::{self, IssueInclude};
 
-#[orca_struct(eq)]
+#[orca::object(eq)]
 pub(crate) struct Candidate {
     #[orca(description = "ComicVine volume id, which Mylar uses as the series' ComicID.")]
     pub(crate) comic_id: String,
@@ -19,14 +19,14 @@ pub(crate) struct Candidate {
     pub(crate) issue_count: Option<u32>,
 }
 
-#[orca_struct(eq)]
+#[orca::object(eq)]
 pub(crate) struct SearchReport {
     pub(crate) name: String,
     pub(crate) query: String,
     pub(crate) candidates: Vec<Candidate>,
 }
 
-#[orca_struct(eq)]
+#[orca::object(eq)]
 pub(crate) struct QueuedIssue {
     pub(crate) issue_id: String,
     pub(crate) issue_number: Option<String>,
@@ -36,10 +36,10 @@ pub(crate) struct QueuedIssue {
     pub(crate) error: Option<String>,
 }
 
-#[orca_struct(eq)]
+#[orca::object(eq)]
 pub(crate) struct AddRow {
     pub(crate) comic_id: String,
-    #[serde(flatten)]
+    #[orca(flatten)]
     pub(crate) listing: Listing,
     pub(crate) series: Option<String>,
     pub(crate) issues: Vec<QueuedIssue>,
@@ -72,7 +72,7 @@ pub(crate) struct AddRow {
     pub(crate) pending: Option<String>,
 }
 
-#[orca_struct(eq, copy)]
+#[orca::object(eq, copy)]
 pub(crate) struct Listing {
     #[orca(
         description = "Already on the watchlist, so not added again; `want` still queues its unowned issues."
@@ -81,7 +81,7 @@ pub(crate) struct Listing {
     pub(crate) added: bool,
 }
 
-#[orca_struct(eq)]
+#[orca::object(eq)]
 pub(crate) struct AddReport {
     pub(crate) name: String,
     pub(crate) dry_run: bool,

@@ -1,11 +1,10 @@
 use std::collections::BTreeMap;
 
 use plugin_toolkit::media::{
-    reconcile_series, sequence_gaps, AddRequest, Budget, Collection, ExternalId, GapPolicy,
-    LibraryEntry, LibraryServer, LibraryState, MediaCapability, MediaError, MediaIdentity,
-    MediaMutation, MediaReconcilePlan, MediaType, Metadata, NumberRange, QualityPolicy, ReleaseRef,
-    RequestState, RequestStatus, Requester, Scope, SearchHit, SeqNumber, SeriesSize, SkipReason,
-    SparsePolicy,
+    reconcile_series, sequence_gaps, AddRequest, Budget, ExternalId, GapPolicy, LibraryEntry,
+    LibraryState, MediaBackend, MediaCapability, MediaError, MediaIdentity, MediaReconcilePlan,
+    MediaType, NumberRange, QualityPolicy, RequestState, RequestStatus, Scope, SeqNumber,
+    SeriesSize, SkipReason, SparsePolicy,
 };
 use plugin_toolkit::prelude::*;
 use plugin_toolkit::reactor;
@@ -18,20 +17,20 @@ const MAX_GAP_RANGES: usize = 50;
 const NO_ID: &str = "Mylar returned this issue without an IssueID; refresh the series in Mylar";
 const NO_NUMBER: &str = "Mylar returned this annual without a number, which its annual queue needs; refresh the series in Mylar";
 
-#[orca_struct(eq)]
+#[orca::object(eq)]
 pub(crate) struct IssueStatusCount {
     pub(crate) status: String,
     pub(crate) count: usize,
 }
 
-#[orca_struct(eq)]
+#[orca::object(eq)]
 pub(crate) struct MissingIssue {
     pub(crate) issue_id: Option<String>,
     pub(crate) issue_number: Option<String>,
     pub(crate) status: String,
 }
 
-#[orca_struct(eq, default)]
+#[orca::object(eq, default)]
 pub(crate) struct Gaps {
     #[orca(description = "Runs of whole numbers with no issue row, at most `MAX_GAP_RANGES`.")]
     pub(crate) ranges: Vec<NumberRange>,
@@ -46,7 +45,7 @@ pub(crate) struct Gaps {
     pub(crate) outliers: Vec<i64>,
 }
 
-#[orca_struct(eq, default)]
+#[orca::object(eq, default)]
 pub(crate) struct AnnualAudit {
     pub(crate) total_annuals: usize,
     pub(crate) by_status: Vec<IssueStatusCount>,
@@ -60,7 +59,7 @@ pub(crate) struct AnnualAudit {
     pub(crate) no_id: usize,
 }
 
-#[orca_struct(eq)]
+#[orca::object(eq)]
 pub(crate) struct ComicSeriesAudit {
     pub(crate) comic_id: String,
     pub(crate) series: Option<String>,
@@ -90,14 +89,14 @@ pub(crate) struct ComicSeriesAudit {
     pub(crate) complete: bool,
 }
 
-#[orca_struct(eq)]
+#[orca::object(eq)]
 pub(crate) struct SeriesError {
     pub(crate) comic_id: String,
     pub(crate) series: Option<String>,
     pub(crate) error: String,
 }
 
-#[orca_struct(eq)]
+#[orca::object(eq)]
 pub(crate) struct AuditReport {
     pub(crate) name: String,
     pub(crate) series_checked: usize,
@@ -125,7 +124,7 @@ pub(crate) struct AuditReport {
     pub(crate) errors: Vec<SeriesError>,
 }
 
-#[orca_struct(eq)]
+#[orca::object(eq)]
 pub(crate) struct UnrangedIssue {
     pub(crate) comic_id: String,
     pub(crate) series: Option<String>,
@@ -133,7 +132,7 @@ pub(crate) struct UnrangedIssue {
     pub(crate) status: String,
 }
 
-#[orca_struct(eq)]
+#[orca::object(eq)]
 pub(crate) struct WantRow {
     pub(crate) comic_id: String,
     pub(crate) series: Option<String>,
@@ -146,7 +145,7 @@ pub(crate) struct WantRow {
     pub(crate) error: Option<String>,
 }
 
-#[orca_struct(eq)]
+#[orca::object(eq)]
 pub(crate) struct WantReport {
     pub(crate) name: String,
     pub(crate) dry_run: bool,
@@ -540,20 +539,24 @@ impl Queue<'_> {
     fn pick(&self, id: &MediaIdentity) -> Option<&Pick<'_>> {
         self.picks.get(id.title.parse::<usize>().ok()?)
     }
-
-    fn unsupported(&self, cap: MediaCapability) -> MediaError {
-        MediaError::Unsupported(self.name.to_owned(), cap)
-    }
 }
 
-#[orca_async]
-impl Requester for Queue<'_> {
+#[plugin_toolkit::prelude::orca::seam]
+impl MediaBackend for Queue<'_> {
     fn name(&self) -> &str {
         self.name
     }
 
     fn media_type(&self) -> MediaType {
         MediaType::Comics
+    }
+
+    fn capabilities(&self) -> Vec<MediaCapability> {
+        vec![MediaCapability::Want, MediaCapability::LibraryState]
+    }
+
+    fn endpoint(&self) -> String {
+        String::new()
     }
 
     fn unrequestable(&self, id: &MediaIdentity) -> Option<String> {
@@ -565,7 +568,7 @@ impl Requester for Queue<'_> {
         }
     }
 
-    async fn add(&self, req: &AddRequest) -> Result<RequestStatus, MediaError> {
+    async fn want(&self, req: &AddRequest) -> Result<RequestStatus, MediaError> {
         let p = self
             .pick(&req.identity)
             .ok_or_else(|| MediaError::NotFound(req.identity.title.clone()))?;
@@ -585,57 +588,6 @@ impl Requester for Queue<'_> {
             active_release: None,
             detail: None,
         })
-    }
-
-    async fn search(&self, _: &MediaIdentity) -> Result<Vec<SearchHit>, MediaError> {
-        Err(self.unsupported(MediaCapability::Search))
-    }
-
-    async fn status(&self, _: &MediaIdentity) -> Result<RequestStatus, MediaError> {
-        Err(self.unsupported(MediaCapability::Status))
-    }
-
-    async fn blocklist(
-        &self,
-        _: &MediaIdentity,
-        _: &ReleaseRef,
-    ) -> Result<RequestStatus, MediaError> {
-        Err(self.unsupported(MediaCapability::FixMatch))
-    }
-
-    async fn import_trigger(&self, _: &MediaIdentity) -> Result<MediaMutation, MediaError> {
-        Err(self.unsupported(MediaCapability::Rescan))
-    }
-}
-
-#[orca_async]
-impl LibraryServer for Queue<'_> {
-    fn name(&self) -> &str {
-        self.name
-    }
-
-    fn media_type(&self) -> MediaType {
-        MediaType::Comics
-    }
-
-    async fn scan(&self, _: &Scope) -> Result<MediaMutation, MediaError> {
-        Err(self.unsupported(MediaCapability::Rescan))
-    }
-
-    async fn collection_get(&self, _: &str) -> Result<Collection, MediaError> {
-        Err(self.unsupported(MediaCapability::List))
-    }
-
-    async fn collection_set(&self, _: &Collection) -> Result<MediaMutation, MediaError> {
-        Err(self.unsupported(MediaCapability::List))
-    }
-
-    async fn metadata_get(&self, _: &MediaIdentity) -> Result<Metadata, MediaError> {
-        Err(self.unsupported(MediaCapability::FixMatch))
-    }
-
-    async fn metadata_set(&self, _: &Metadata) -> Result<MediaMutation, MediaError> {
-        Err(self.unsupported(MediaCapability::FixMatch))
     }
 
     async fn library_state(&self, _: &Scope) -> Result<LibraryState, MediaError> {
@@ -769,18 +721,17 @@ mod tests {
     use crate::mock::matchers::{method, path, query_param};
     use crate::mock::{Mock, MockServer, ResponseTemplate};
     use plugin_toolkit::serde_json::json;
-    use std::time::Duration;
 
-    fn paced(limit: usize, pace: Duration) -> Budget {
+    fn paced(limit: usize, pace: plugin_toolkit::media::RequestPace) -> Budget {
         let policy = plugin_toolkit::media::SearchPolicy {
-            request_pace_ms: u64::try_from(pace.as_millis()).unwrap_or(u64::MAX),
+            request_pace: pace,
             ..plugin_toolkit::media::SearchPolicy::default()
         };
         Budget::new(limit, &policy).unwrap()
     }
 
     fn budget(limit: usize) -> Budget {
-        paced(limit, Duration::ZERO)
+        paced(limit, plugin_toolkit::media::RequestPace::Brisk)
     }
 
     fn client(server: &MockServer) -> Mylar {
@@ -1038,7 +989,7 @@ mod tests {
             let server = MockServer::start();
             watchlist(&server);
             queue_ok(&server);
-            let pace = Duration::from_secs(30);
+            let pace = plugin_toolkit::media::RequestPace::Patient.duration();
             let start = tokio::time::Instant::now();
             let r = want(
                 "m",
@@ -1051,7 +1002,7 @@ mod tests {
                     include: IssueInclude::default(),
                     execute: true,
                 },
-                &mut paced(100, pace),
+                &mut paced(100, plugin_toolkit::media::RequestPace::Patient),
             )
             .await
             .unwrap();

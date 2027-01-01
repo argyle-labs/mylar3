@@ -18,7 +18,7 @@ pub(crate) const RESOLVE_CAP: usize = 50_000;
 pub(crate) const DEFAULT_MISSING_AFTER_DAYS: u32 = 14;
 const CANDIDATES: usize = 3;
 
-#[orca_struct(eq)]
+#[orca::object(eq)]
 pub(crate) struct SabEntry {
     pub(crate) nzo_id: Option<String>,
     pub(crate) name: Option<String>,
@@ -29,8 +29,7 @@ pub(crate) struct SabEntry {
     pub(crate) completed: Option<i64>,
 }
 
-#[orca_struct(eq, copy)]
-#[orca(rename_all = "snake_case")]
+#[orca::object(eq, copy, rename_all = "snake_case")]
 pub(crate) enum GrabClass {
     SabCompleted,
     SabFailed,
@@ -40,7 +39,7 @@ pub(crate) enum GrabClass {
     NotSab,
 }
 
-#[orca_struct(eq)]
+#[orca::object(eq)]
 pub(crate) struct ReconciledSnatch {
     pub(crate) issue_id: String,
     pub(crate) comic_id: Option<String>,
@@ -70,7 +69,7 @@ pub(crate) struct ReconciledSnatch {
     pub(crate) review: Option<String>,
 }
 
-#[orca_struct(eq, default)]
+#[orca::object(eq, default)]
 pub(crate) struct ReconcileSummary {
     pub(crate) total: usize,
     pub(crate) sab_completed: usize,
@@ -81,7 +80,7 @@ pub(crate) struct ReconcileSummary {
     pub(crate) not_sab: usize,
 }
 
-#[orca_struct(eq)]
+#[orca::object(eq)]
 pub struct ReconcileReport {
     pub(crate) name: String,
     pub(crate) threshold_hours: u32,
@@ -140,6 +139,47 @@ impl ReconcileInputs {
     }
 }
 
+impl GrabClass {
+    const fn cause(self) -> &'static str {
+        match self {
+            Self::SabCompleted => "SABnzbd finished the download but Mylar never post-processed it",
+            Self::SabFailed => "SABnzbd failed the download",
+            Self::SabPending => "SABnzbd is still working on the download",
+            Self::SabMissing => "SABnzbd holds no record of the download",
+            Self::NameMismatch => "SABnzbd jobs for the series carry no matching issue number",
+            Self::NotSab => "the grab went to a client other than SABnzbd",
+        }
+    }
+}
+
+impl ReconcileReport {
+    pub(crate) fn findings(&self) -> Vec<plugin_toolkit::contract::diagnostics::Finding> {
+        use plugin_toolkit::contract::diagnostics::{Finding, Severity};
+        self.rows
+            .iter()
+            .map(|r| Finding {
+                source: "mylar3".into(),
+                kind: "mylar3.stuck_grab".into(),
+                subject: format!("{}/{}", self.name, r.issue_id),
+                severity: if r.class == GrabClass::SabPending {
+                    Severity::Info
+                } else {
+                    Severity::Warn
+                },
+                cause: format!(
+                    "{} #{} stuck at Snatched since {}: {}",
+                    r.comic,
+                    r.issue,
+                    r.snatched_at,
+                    r.class.cause()
+                ),
+                detail: r.review.clone().unwrap_or_default(),
+                remediation: Vec::new(),
+            })
+            .collect()
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Sources<'a> {
     pub(crate) sab_host: &'a str,
@@ -195,7 +235,7 @@ fn every_stuck(
     Ok((summary, rows))
 }
 
-#[orca_struct(eq)]
+#[orca::object(eq)]
 pub(crate) struct ResolvedGrab {
     pub(crate) issue_id: String,
     pub(crate) comic: String,
@@ -216,7 +256,7 @@ pub(crate) struct ResolvedGrab {
     pub(crate) error: Option<String>,
 }
 
-#[orca_struct(eq)]
+#[orca::object(eq)]
 pub(crate) struct ResolveReport {
     pub(crate) name: String,
     pub(crate) threshold_hours: u32,

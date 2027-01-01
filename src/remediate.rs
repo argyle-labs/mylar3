@@ -137,7 +137,7 @@ const ENCRYPTED_PREFIX: &str = "^~$z$";
 
 pub(crate) const DEFAULT_USENET_RETENTION: u32 = 6000;
 
-#[orca_struct(eq)]
+#[orca::object(eq)]
 pub(crate) struct SettingChange {
     #[orca(description = "`config.ini` key.")]
     pub(crate) key: String,
@@ -147,7 +147,7 @@ pub(crate) struct SettingChange {
     pub(crate) reason: String,
 }
 
-#[orca_struct(eq)]
+#[orca::object(eq)]
 pub struct ConfigureReport {
     pub(crate) name: String,
     pub(crate) changes: Vec<SettingChange>,
@@ -155,12 +155,12 @@ pub struct ConfigureReport {
     pub(crate) manual: Vec<String>,
     #[orca(description = "No changes and nothing manual.")]
     pub(crate) in_sync: bool,
-    #[serde(flatten)]
+    #[orca(flatten)]
     pub(crate) write: WriteOutcome,
     pub(crate) dry_run: bool,
 }
 
-#[orca_struct(eq, copy, default)]
+#[orca::object(eq, copy, default)]
 pub(crate) struct WriteOutcome {
     #[orca(description = "Mylar accepted the settings form.")]
     pub(crate) applied: bool,
@@ -598,7 +598,7 @@ fn verify(
     )
 }
 
-#[orca_struct(eq)]
+#[orca::object(eq)]
 pub struct BacklogProcess {
     pub(crate) name: String,
     #[orca(description = "The requested folder with `.` and repeated or trailing `/` removed.")]

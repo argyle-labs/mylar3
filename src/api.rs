@@ -14,18 +14,18 @@ pub(crate) struct Mylar {
     web_auth: Option<(String, String)>,
 }
 
-#[orca_struct(verbatim, deserialize_only, no_schema)]
+#[orca::object(verbatim, deserialize_only, no_schema)]
 pub(crate) struct MylarSeries {
-    #[serde(default)]
+    #[orca(default)]
     pub(crate) id: Option<String>,
-    #[serde(default)]
+    #[orca(default)]
     pub(crate) name: Option<String>,
-    #[serde(default, rename = "totalIssues", deserialize_with = "lenient_count")]
+    #[orca(default, rename = "totalIssues", deserialize_with = "lenient_count")]
     pub(crate) total_issues: Option<usize>,
 }
 
-#[orca_struct(verbatim, deserialize_only, no_schema)]
-#[serde(untagged)]
+#[orca::object(verbatim, deserialize_only, no_schema)]
+#[orca(untagged)]
 pub(crate) enum Scalar {
     Text(String),
     Number(serde_json::Number),
@@ -42,130 +42,130 @@ fn lenient_count<'de, D: plugin_toolkit::serde::Deserializer<'de>>(
     })
 }
 
-#[orca_struct(verbatim, deserialize_only, no_schema)]
+#[orca::object(verbatim, deserialize_only, no_schema)]
 pub(crate) struct WantedIssue {
-    #[serde(rename = "ComicName", default)]
+    #[orca(rename = "ComicName", default)]
     pub(crate) comic_name: Option<String>,
-    #[serde(rename = "Issue_Number", default)]
+    #[orca(rename = "Issue_Number", default)]
     pub(crate) issue_number: Option<String>,
-    #[serde(rename = "ReleaseDate", default)]
+    #[orca(rename = "ReleaseDate", default)]
     pub(crate) release_date: Option<String>,
-    #[serde(rename = "IssueDate", default)]
+    #[orca(rename = "IssueDate", default)]
     pub(crate) issue_date: Option<String>,
-    #[serde(rename = "ComicID", default)]
+    #[orca(rename = "ComicID", default)]
     pub(crate) comic_id: Option<String>,
-    #[serde(rename = "IssueID", default)]
+    #[orca(rename = "IssueID", default)]
     pub(crate) issue_id: Option<String>,
 }
 
-#[orca_struct(verbatim, deserialize_only, no_schema, default)]
+#[orca::object(verbatim, deserialize_only, no_schema, default)]
 pub(crate) struct Wanted {
-    #[serde(default)]
+    #[orca(default)]
     pub(crate) issues: Vec<WantedIssue>,
-    #[serde(default)]
+    #[orca(default)]
     pub(crate) annuals: Vec<WantedIssue>,
 }
 
-#[orca_struct(verbatim, deserialize_only, no_schema)]
+#[orca::object(verbatim, deserialize_only, no_schema)]
 pub(crate) struct BlockedProvider {
     pub(crate) provider: String,
     pub(crate) resume: String,
-    #[serde(default)]
+    #[orca(default)]
     pub(crate) reason: Option<String>,
 }
 
-#[orca_struct(verbatim, deserialize_only, no_schema)]
+#[orca::object(verbatim, deserialize_only, no_schema)]
 pub(crate) struct Snatch {
-    #[serde(rename = "IssueID", default)]
+    #[orca(rename = "IssueID", default)]
     pub(crate) issue_id: Option<String>,
-    #[serde(rename = "ComicName", default)]
+    #[orca(rename = "ComicName", default)]
     pub(crate) comic_name: Option<String>,
-    #[serde(rename = "Issue_Number", default)]
+    #[orca(rename = "Issue_Number", default)]
     pub(crate) issue_number: Option<String>,
-    #[serde(rename = "DateAdded", default)]
+    #[orca(rename = "DateAdded", default)]
     pub(crate) date_added: Option<String>,
-    #[serde(rename = "Status", default)]
+    #[orca(rename = "Status", default)]
     pub(crate) status: Option<String>,
-    #[serde(rename = "Provider", default)]
+    #[orca(rename = "Provider", default)]
     pub(crate) provider: Option<String>,
-    #[serde(rename = "Hash", default)]
+    #[orca(rename = "Hash", default)]
     pub(crate) hash: Option<String>,
-    #[serde(rename = "ComicID", default)]
+    #[orca(rename = "ComicID", default)]
     pub(crate) comic_id: Option<String>,
 }
 
-#[orca_struct(verbatim, deserialize_only, no_schema)]
+#[orca::object(verbatim, deserialize_only, no_schema)]
 pub(crate) struct IssueState {
-    #[serde(default)]
+    #[orca(default)]
     pub(crate) id: Option<String>,
-    #[serde(default)]
+    #[orca(default)]
     pub(crate) number: Option<String>,
-    #[serde(default)]
+    #[orca(default)]
     pub(crate) status: Option<String>,
 }
 
-#[orca_struct(verbatim, deserialize_only, no_schema, default)]
+#[orca::object(verbatim, deserialize_only, no_schema, default)]
 pub(crate) struct ComicIssues {
-    #[serde(default)]
+    #[orca(default)]
     pub(crate) comic: Vec<MylarSeries>,
-    #[serde(default)]
+    #[orca(default)]
     pub(crate) issues: Vec<IssueState>,
-    #[serde(default)]
+    #[orca(default)]
     pub(crate) annuals: Vec<IssueState>,
 }
 
-#[orca_struct(verbatim, deserialize_only, no_schema)]
+#[orca::object(verbatim, deserialize_only, no_schema)]
 pub(crate) struct ArcIssue {
-    #[serde(rename = "StoryArc", default)]
+    #[orca(rename = "StoryArc", default)]
     pub(crate) story_arc: Option<String>,
-    #[serde(rename = "ComicName", default)]
+    #[orca(rename = "ComicName", default)]
     pub(crate) comic_name: Option<String>,
-    #[serde(rename = "IssueNumber", default)]
+    #[orca(rename = "IssueNumber", default)]
     pub(crate) issue_number: Option<String>,
-    #[serde(rename = "IssueDate", default)]
+    #[orca(rename = "IssueDate", default)]
     pub(crate) issue_date: Option<String>,
 }
 
-#[orca_struct(verbatim, deserialize_only, no_schema)]
+#[orca::object(verbatim, deserialize_only, no_schema)]
 pub(crate) struct FoundComic {
-    #[serde(default)]
+    #[orca(default)]
     pub(crate) comicid: Option<Scalar>,
-    #[serde(default)]
+    #[orca(default)]
     pub(crate) name: Option<String>,
-    #[serde(default)]
+    #[orca(default)]
     pub(crate) comicyear: Option<Scalar>,
-    #[serde(default)]
+    #[orca(default)]
     pub(crate) publisher: Option<String>,
-    #[serde(default)]
+    #[orca(default)]
     pub(crate) issues: Option<Scalar>,
 }
 
 pub(crate) const FIND_COMIC_TIMEOUT: Duration = Duration::from_mins(3);
 
-#[orca_struct(verbatim, deserialize_only, no_schema)]
+#[orca::object(verbatim, deserialize_only, no_schema)]
 struct Envelope<T> {
     success: Option<bool>,
     data: Option<T>,
     error: Option<ApiError>,
 }
 
-#[orca_struct(verbatim, deserialize_only, no_schema)]
+#[orca::object(verbatim, deserialize_only, no_schema)]
 struct ApiError {
-    #[serde(default)]
+    #[orca(default)]
     message: String,
 }
 
-#[orca_struct(verbatim, deserialize_only, no_schema)]
+#[orca::object(verbatim, deserialize_only, no_schema)]
 struct ConfigTable {
-    #[serde(rename = "aaData")]
+    #[orca(rename = "aaData")]
     rows: Vec<(String, String)>,
 }
 
-#[orca_struct(verbatim, deserialize_only, no_schema)]
+#[orca::object(verbatim, deserialize_only, no_schema)]
 struct LogTable {
-    #[serde(rename = "iTotalDisplayRecords", default)]
+    #[orca(rename = "iTotalDisplayRecords", default)]
     matched: usize,
-    #[serde(rename = "aaData")]
+    #[orca(rename = "aaData")]
     rows: Vec<(String, String, String)>,
 }
 
@@ -719,10 +719,10 @@ impl MylarResponseBody {
     }
 }
 
-#[orca_error]
+#[orca::object(error)]
 pub(crate) enum WebUiError {
     #[orca(
-        display = "{0}: 401 — the web UI uses basic auth; set the endpoint's web_username/web_password"
+        display = "{0}: 401 — the web UI uses basic auth; set the instance's web_username and web_password secret"
     )]
     BasicAuthRequired(String),
     #[orca(
